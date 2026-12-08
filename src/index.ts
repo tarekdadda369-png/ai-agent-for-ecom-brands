@@ -63,7 +63,14 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? '';
 const OPENAI_MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
 
 if (LOG_ONLY) console.log('[config] LOG_ONLY=true — replies will be logged, NOT sent to Meta.');
-if (!APP_SECRET) console.warn('[config] WARNING: APP_SECRET is empty — signature verification is disabled (demo only). Set it in .env for production.');
+if (!APP_SECRET) {
+  console.warn('[config] WARNING: APP_SECRET is empty — signature verification is disabled (demo only). Set it in .env for production.');
+} else if (APP_SECRET.length !== 32) {
+  // Length only — the secret value itself is never logged.
+  console.warn(`[config] WARNING: APP_SECRET is set but length is ${APP_SECRET.length}, expected 32 (a Meta App Secret is 32 hex chars, no spaces).`);
+} else {
+  console.log('[config] APP_SECRET is set (length 32, as expected).');
+}
 
 // ---------------------------------------------------------------------------
 // Catalog
@@ -531,11 +538,25 @@ function filterEvent(entry: any): FilterResult {
 function verifySignature(req: Request): boolean {
   if (!APP_SECRET) return true; // demo without secret (warned at startup)
   const sig = req.headers['x-hub-signature-256'] as string | undefined;
-  if (!sig?.startsWith('sha256=')) return false;
-  const expected = `sha256=${crypto.createHmac('sha256', APP_SECRET).update((req as any).rawBody as Buffer).digest('hex')}`;
-  const a = Buffer.from(sig);
-  const b = Buffer.from(expected);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!sig?.startsWith('sha256=')) {
+    // Lengths only — the secret and the signature values are never logged.
+    console.warn(`[webhook] Signature check failed: no valid X-Hub-Signature-256 header (got: ${sig ? `present, ${sig.length} chars` : 'missing'}).`);
+    return false;
+  }
+  const raw = (req as any).rawBody as Buffer | undefined;
+  if (!raw) {
+    console.warn('[webhook] Signature check failed: raw body missing, cannot verify.');
+    return false;
+  }
+  const expected = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex')}`;
+  const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
+  if (!ok) {
+    console.warn(
+      `[webhook] Signature mismatch: received ${sig.length} chars, expected ${expected.length} chars, APP_SECRET length ${APP_SECRET.length}. ` +
+        'The APP_SECRET in Render is not the App Secret Meta signed with — check it is from the app that owns this webhook (32 chars, no spaces), on the right Render service, after a full redeploy to Live.',
+    );
+  }
+  return ok;
 }
 
 // ---------------------------------------------------------------------------
