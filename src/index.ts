@@ -603,6 +603,23 @@ app.post('/webhook', (req: Request, res: Response) => {
   setImmediate(async () => {
     const entries = Array.isArray(req.body?.entry) ? req.body.entry : [];
     for (const entry of entries) {
+      // --- Recipient filter: Meta sends webhooks for EVERY Instagram
+      // account connected to the app. This server serves ONE store
+      // (IG_ID). Ignore events for any other account — e.g. the owner's
+      // personal account — so we never log or reply as the wrong store.
+      // DMs carry the recipient in messaging[0].recipient.id; comments
+      // carry the account in entry.id. When IG_ID is unset (tests),
+      // nothing is filtered here.
+      const dmRecipient = entry?.messaging?.[0]?.recipient?.id;
+      if (IG_ID && dmRecipient && dmRecipient !== IG_ID) {
+        console.log(`[filter] Ignored: DM for different IG account ${dmRecipient} — this server is for ${IG_ID}`);
+        continue;
+      }
+      const hasChanges = Array.isArray(entry?.changes) && entry.changes.length > 0;
+      if (IG_ID && hasChanges && entry?.id && entry.id !== IG_ID) {
+        console.log(`[filter] Ignored: comment for different IG account ${entry.id} — this server is for ${IG_ID}`);
+        continue;
+      }
       // --- Feed comments (Comment → DM): entry.changes, field 'comments'.
       // This is a DIFFERENT shape from messaging[] — handle it first.
       const changes = Array.isArray(entry?.changes) ? entry.changes : [];

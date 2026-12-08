@@ -44,6 +44,12 @@ const msg = (mid, sender, text, extra = {}) => ({
   object: 'instagram',
   entry: [{ id: '12345', time: Date.now(), messaging: [{ sender: { id: sender }, recipient: { id: '999' }, timestamp: Date.now(), message: { mid, text, ...extra } }] }],
 });
+// DM to a DIFFERENT Instagram account than IG_ID ('999'): the owner's
+// personal account, for example. Must be ignored, never replied to.
+const msgOtherAccount = (mid, sender, text) => ({
+  object: 'instagram',
+  entry: [{ id: '888', time: Date.now(), messaging: [{ sender: { id: sender }, recipient: { id: '888' }, timestamp: Date.now(), message: { mid, text } }] }],
+});
 const receipt = (kind) => ({
   object: 'instagram',
   entry: [{ id: '12345', time: Date.now(), messaging: [{ sender: { id: 'cust-1' }, recipient: { id: '999' }, timestamp: Date.now(), [kind]: { mids: ['m-1'], watermark: Date.now() } }] }],
@@ -52,7 +58,7 @@ const receipt = (kind) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', STORE_DATA_FILE: STORE_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -81,6 +87,7 @@ try {
     ['4a. order question (first)', msg('mid-dup-1', 'cust-2', 'I want to order the black abaya')],
     ['4b. same message again (duplicate)', msg('mid-dup-1', 'cust-2', 'I want to order the black abaya')],
     ['5. refund request', msg('mid-refund-1', 'cust-3', 'I want a refund, the item arrived damaged')],
+    ['6. DM to a different IG account (personal)', msgOtherAccount('mid-other-1', 'cust-9', 'بكام العباية الكلاسيك؟')],
   ];
   for (const [name, payload] of cases) {
     const r = await postWebhook(payload);
@@ -95,6 +102,7 @@ try {
   check('3. delivery receipt filtered', logs.includes('delivery receipt'));
   check('4. duplicate filtered (duplicate mid)', logs.includes('duplicate mid mid-dup-1'));
   check('5. refund flagged for human (no auto-promise)', logs.includes('flagged this for our team') || logs.includes('فريقنا'));
+  check('6. DM to different IG account ignored', logs.includes('different IG account 888'));
   check('dry-run: no real Meta send attempted', !logs.includes('graph.instagram.com/v21.0') || logs.includes('[DRY RUN]'));
 } catch (err) {
   console.error('Test error:', err);
