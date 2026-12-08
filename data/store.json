@@ -1,0 +1,326 @@
+{
+  "comments": [
+    {
+      "id": "c-seed-01",
+      "postId": "m-seed-1",
+      "username": "sara.q",
+      "text": "بكام العباية الكلاسيك؟",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T14:26:03.518Z"
+    },
+    {
+      "id": "c-seed-02",
+      "postId": "m-seed-1",
+      "username": "layla.m",
+      "text": "Le prix svp",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T15:26:03.518Z"
+    },
+    {
+      "id": "c-seed-03",
+      "postId": "m-seed-1",
+      "username": "nour.a",
+      "text": "Les tailles svp?",
+      "intent": "size",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T16:26:03.518Z"
+    },
+    {
+      "id": "c-seed-04",
+      "postId": "m-seed-2",
+      "username": "huda.k",
+      "text": "فيه توصيل لجدة؟",
+      "intent": "delivery",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T17:26:03.518Z"
+    },
+    {
+      "id": "c-seed-05",
+      "postId": "m-seed-2",
+      "username": "ريم",
+      "text": "السعر والتوصيل للرياض",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T18:26:03.518Z"
+    },
+    {
+      "id": "c-seed-06",
+      "postId": "m-seed-2",
+      "username": "amira.s",
+      "text": "Is it still available in M?",
+      "intent": "availability",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T19:26:03.518Z"
+    },
+    {
+      "id": "c-seed-07",
+      "postId": "m-seed-1",
+      "username": "jana.h",
+      "text": "كم السعر؟",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T20:26:03.518Z"
+    },
+    {
+      "id": "c-seed-08",
+      "postId": "m-seed-3",
+      "username": "mariam.d",
+      "text": "What fabric is it?",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T21:26:03.518Z"
+    },
+    {
+      "id": "c-seed-09",
+      "postId": "m-seed-3",
+      "username": "souad.b",
+      "text": "شحال التوصيل؟",
+      "intent": "delivery",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-07T22:26:03.518Z"
+    },
+    {
+      "id": "c-seed-10",
+      "postId": "m-seed-1",
+      "username": "dana.r",
+      "text": "بكام المطرزة؟",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-08T04:26:03.518Z"
+    },
+    {
+      "id": "c-seed-11",
+      "postId": "m-seed-2",
+      "username": "lina.f",
+      "text": "Taille L dispo ?",
+      "intent": "availability",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-08T07:26:03.518Z"
+    },
+    {
+      "id": "c-seed-12",
+      "postId": "m-seed-3",
+      "username": "aya.n",
+      "text": "price please",
+      "intent": "price",
+      "publicReplied": true,
+      "privateReplied": true,
+      "createdAt": "2026-12-08T11:26:03.518Z"
+    }
+  ],
+  "dms": [
+    {
+      "sender": "cust-seed-1",
+      "username": "sara.q",
+      "startedAt": "2026-12-07T14:26:03.518Z",
+      "lastMessageAt": "2026-12-07T16:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-2",
+      "username": "layla.m",
+      "startedAt": "2026-12-07T16:26:03.518Z",
+      "lastMessageAt": "2026-12-07T18:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-3",
+      "username": "nour.a",
+      "startedAt": "2026-12-07T18:26:03.518Z",
+      "lastMessageAt": "2026-12-07T20:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-4",
+      "username": "huda.k",
+      "startedAt": "2026-12-07T20:26:03.518Z",
+      "lastMessageAt": "2026-12-07T22:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-5",
+      "username": "ريم",
+      "startedAt": "2026-12-07T22:26:03.518Z",
+      "lastMessageAt": "2026-12-08T00:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-6",
+      "username": "amira.s",
+      "startedAt": "2026-12-08T00:26:03.518Z",
+      "lastMessageAt": "2026-12-08T02:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-7",
+      "username": "jana.h",
+      "startedAt": "2026-12-08T02:26:03.518Z",
+      "lastMessageAt": "2026-12-08T04:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-8",
+      "username": "dana.r",
+      "startedAt": "2026-12-08T04:26:03.518Z",
+      "lastMessageAt": "2026-12-08T06:26:03.518Z"
+    },
+    {
+      "sender": "cust-seed-9",
+      "username": "lina.f",
+      "startedAt": "2026-12-08T06:26:03.518Z",
+      "lastMessageAt": "2026-12-08T08:26:03.518Z"
+    }
+  ],
+  "orders": [
+    {
+      "id": "ord-seed-01",
+      "customer": "sara.q",
+      "sender": "cust-seed-1",
+      "productId": "abaya-classic-black",
+      "productName": "Classic Black Abaya",
+      "size": "M",
+      "city": "Riyadh",
+      "name": "Sara",
+      "phone": "+966500000001",
+      "priceSar": 620,
+      "status": "confirmed",
+      "createdAt": "2026-12-07T15:26:03.518Z"
+    },
+    {
+      "id": "ord-seed-02",
+      "customer": "layla.m",
+      "sender": "cust-seed-2",
+      "productId": "abaya-embroidery",
+      "productName": "Embroidered Abaya",
+      "size": "S",
+      "city": "Jeddah",
+      "name": "Layla",
+      "phone": "+966500000002",
+      "priceSar": 780,
+      "status": "confirmed",
+      "createdAt": "2026-12-07T17:26:03.518Z"
+    },
+    {
+      "id": "ord-seed-03",
+      "customer": "nour.a",
+      "sender": "cust-seed-3",
+      "productId": "abaya-open-front",
+      "productName": "Open-Front Abaya",
+      "size": "L",
+      "city": "Riyadh",
+      "name": "Nour",
+      "phone": "+966500000003",
+      "priceSar": 540,
+      "status": "new",
+      "createdAt": "2026-12-08T05:26:03.518Z"
+    },
+    {
+      "id": "ord-seed-04",
+      "customer": "dana.r",
+      "sender": "cust-seed-8",
+      "productId": "abaya-classic-black",
+      "productName": "Classic Black Abaya",
+      "size": "XL",
+      "city": "Dammam",
+      "name": "Dana",
+      "phone": "+966500000004",
+      "priceSar": 620,
+      "status": "new",
+      "createdAt": "2026-12-08T08:26:03.518Z"
+    },
+    {
+      "id": "ord-seed-05",
+      "customer": "lina.f",
+      "sender": "cust-seed-9",
+      "productId": "abaya-open-front",
+      "productName": "Open-Front Abaya",
+      "size": "M",
+      "city": "Dubai",
+      "name": "Lina",
+      "phone": "+971500000005",
+      "priceSar": 540,
+      "status": "new",
+      "createdAt": "2026-12-08T12:26:03.518Z"
+    }
+  ],
+  "humanQueue": [
+    {
+      "id": "hq-seed-01",
+      "type": "refund",
+      "sender": "cust-seed-6",
+      "username": "amira.s",
+      "text": "I want a refund, the item arrived damaged",
+      "reason": "refund requested — never auto-promise",
+      "status": "open",
+      "createdAt": "2026-12-07T20:26:03.518Z"
+    },
+    {
+      "id": "hq-seed-02",
+      "type": "custom",
+      "sender": "cust-seed-7",
+      "username": "jana.h",
+      "text": "Can you make it in a custom length?",
+      "reason": "custom request — needs a human",
+      "status": "resolved",
+      "createdAt": "2026-12-08T01:26:03.519Z"
+    }
+  ],
+  "activity": [
+    {
+      "ts": "2026-12-08T11:26:03.519Z",
+      "type": "comment",
+      "detail": "aya.n asked price → public + private reply sent"
+    },
+    {
+      "ts": "2026-12-08T12:26:03.519Z",
+      "type": "order",
+      "detail": "Order ord-seed-05 — Open-Front Abaya (M) — 540 SAR — Lina, Dubai"
+    },
+    {
+      "ts": "2026-12-08T08:26:03.519Z",
+      "type": "order",
+      "detail": "Order ord-seed-04 — Classic Black Abaya (XL) — 620 SAR — Dana, Dammam"
+    },
+    {
+      "ts": "2026-12-08T07:26:03.519Z",
+      "type": "comment",
+      "detail": "lina.f asked availability (size L) → public + private reply sent"
+    },
+    {
+      "ts": "2026-12-08T05:26:03.519Z",
+      "type": "order",
+      "detail": "Order ord-seed-03 — Open-Front Abaya (L) — 540 SAR — Nour, Riyadh"
+    },
+    {
+      "ts": "2026-12-08T04:26:03.519Z",
+      "type": "comment",
+      "detail": "dana.r asked price (Embroidered) → public + private reply sent"
+    },
+    {
+      "ts": "2026-12-08T01:26:03.519Z",
+      "type": "human",
+      "detail": "Custom-length request from jana.h → resolved by human"
+    },
+    {
+      "ts": "2026-12-07T20:26:03.519Z",
+      "type": "human",
+      "detail": "Refund request from amira.s → flagged for human (open)"
+    },
+    {
+      "ts": "2026-12-07T17:26:03.519Z",
+      "type": "order",
+      "detail": "Order ord-seed-02 — Embroidered Abaya (S) — 780 SAR — Layla, Jeddah"
+    },
+    {
+      "ts": "2026-12-07T15:26:03.519Z",
+      "type": "order",
+      "detail": "Order ord-seed-01 — Classic Black Abaya (M) — 620 SAR — Sara, Riyadh"
+    }
+  ]
+}

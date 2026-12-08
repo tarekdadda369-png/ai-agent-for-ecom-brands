@@ -1,0 +1,21 @@
+# Render deploy for instagram-sales-system-v1
+# Push this repo to GitHub, then in Render: New > Web Service > Deploy from GitHub
+# Render will read this file automatically.
+services:
+  - type: web
+    name: instagram-sales-system-v1
+    env: node
+    plan: free
+    buildCommand: npm install && npm run build
+    startCommand: npm start
+    envVars:
+      - key: NODE_VERSION
+        value: 20
+      - key: LOG_ONLY
+        value: "true"
+      - key: PORT
+        value: "3000"
+      # Secrets — set these in Render dashboard > Environment, never in this file:
+      # VERIFY_TOKEN, APP_SECRET, IG_ID, PAGE_ACCESS_TOKEN
+      # META_GRAPH_BASE=https://graph.instagram.com
+      # META_API_VERSION=v21.0
