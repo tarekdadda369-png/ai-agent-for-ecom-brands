@@ -53,6 +53,15 @@ import { renderPanel } from './panel.js';
 // ---------------------------------------------------------------------------
 const PORT = Number(process.env.PORT ?? 3000);
 const APP_SECRET = process.env.APP_SECRET ?? '';
+// Instagram app secret — DIFFERENT from APP_SECRET. Apps using the
+// Instagram API with Instagram Login get a second, nested secret on the
+// Instagram product's API setup page (Instagram > API setup with
+// Instagram login > Business login settings, next to the Instagram App
+// ID). Meta signs Instagram-Login webhooks with THAT secret, not the
+// Meta App Secret in Settings > Basic. Verified against Meta docs and
+// multiple Instagram-Login integrations: using only APP_SECRET makes
+// every webhook 403 with a correct-looking 32-char secret.
+const IG_APP_SECRET = process.env.IG_APP_SECRET ?? '';
 const VERIFY_TOKEN = process.env.VERIFY_TOKEN ?? '';
 const IG_ID = process.env.IG_ID ?? '';
 const PAGE_ACCESS_TOKEN = process.env.PAGE_ACCESS_TOKEN ?? '';
@@ -63,13 +72,17 @@ const OPENAI_API_KEY = process.env.OPENAI_API_KEY ?? '';
 const OPENAI_MODEL = process.env.OPENAI_MODEL ?? 'gpt-4o-mini';
 
 if (LOG_ONLY) console.log('[config] LOG_ONLY=true — replies will be logged, NOT sent to Meta.');
-if (!APP_SECRET) {
-  console.warn('[config] WARNING: APP_SECRET is empty — signature verification is disabled (demo only). Set it in .env for production.');
-} else if (APP_SECRET.length !== 32) {
-  // Length only — the secret value itself is never logged.
-  console.warn(`[config] WARNING: APP_SECRET is set but length is ${APP_SECRET.length}, expected 32 (a Meta App Secret is 32 hex chars, no spaces).`);
-} else {
-  console.log('[config] APP_SECRET is set (length 32, as expected).');
+// Lengths only — secret values themselves are never logged.
+for (const [name, value] of [
+  ['APP_SECRET', APP_SECRET],
+  ['IG_APP_SECRET', IG_APP_SECRET],
+] as const) {
+  if (!value) console.warn(`[config] WARNING: ${name} is empty.`);
+  else if (value.length !== 32) console.warn(`[config] WARNING: ${name} is set but length is ${value.length}, expected 32.`);
+  else console.log(`[config] ${name} is set (length 32, as expected).`);
+}
+if (!APP_SECRET && !IG_APP_SECRET) {
+  console.warn('[config] WARNING: no app secret is set — signature verification is disabled (demo only). Set APP_SECRET and IG_APP_SECRET in .env for production.');
 }
 
 // ---------------------------------------------------------------------------
@@ -532,14 +545,19 @@ function filterEvent(entry: any): FilterResult {
 }
 
 // ---------------------------------------------------------------------------
-// Signature verification — HMAC SHA-256 over the RAW body with APP_SECRET.
+// Signature verification — HMAC SHA-256 over the RAW body.
 // Must use the raw body, not the parsed JSON, or the hash will not match.
+// Tries BOTH secrets: the Meta App Secret (APP_SECRET) and the Instagram
+// app secret (IG_APP_SECRET). Instagram-Login webhooks are signed with
+// the Instagram app secret, so APP_SECRET alone 403s every delivery even
+// when it is correct. Accepting either is safe: both belong to this app.
 // ---------------------------------------------------------------------------
 function verifySignature(req: Request): boolean {
-  if (!APP_SECRET) return true; // demo without secret (warned at startup)
+  const secrets = [APP_SECRET, IG_APP_SECRET].filter(Boolean);
+  if (secrets.length === 0) return true; // demo without secrets (warned at startup)
   const sig = req.headers['x-hub-signature-256'] as string | undefined;
   if (!sig?.startsWith('sha256=')) {
-    // Lengths only — the secret and the signature values are never logged.
+    // Lengths only — secrets and signature values are never logged.
     console.warn(`[webhook] Signature check failed: no valid X-Hub-Signature-256 header (got: ${sig ? `present, ${sig.length} chars` : 'missing'}).`);
     return false;
   }
@@ -548,15 +566,15 @@ function verifySignature(req: Request): boolean {
     console.warn('[webhook] Signature check failed: raw body missing, cannot verify.');
     return false;
   }
-  const expected = `sha256=${crypto.createHmac('sha256', APP_SECRET).update(raw).digest('hex')}`;
-  const ok = sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected));
-  if (!ok) {
-    console.warn(
-      `[webhook] Signature mismatch: received ${sig.length} chars, expected ${expected.length} chars, APP_SECRET length ${APP_SECRET.length}. ` +
-        'The APP_SECRET in Render is not the App Secret Meta signed with — check it is from the app that owns this webhook (32 chars, no spaces), on the right Render service, after a full redeploy to Live.',
-    );
+  for (const secret of secrets) {
+    const expected = `sha256=${crypto.createHmac('sha256', secret).update(raw).digest('hex')}`;
+    if (sig.length === expected.length && crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return true;
   }
-  return ok;
+  console.warn(
+    `[webhook] Signature mismatch: received ${sig.length} chars, expected 71 chars, APP_SECRET length ${APP_SECRET.length}, IG_APP_SECRET length ${IG_APP_SECRET.length}. ` +
+      'Neither secret matches — for Instagram Login apps Meta signs with the Instagram app secret (Instagram > API setup with Instagram login > Business login settings), not the Meta App Secret in Settings > Basic.',
+  );
+  return false;
 }
 
 // ---------------------------------------------------------------------------

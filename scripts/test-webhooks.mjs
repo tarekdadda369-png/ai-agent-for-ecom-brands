@@ -17,6 +17,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 
 const SECRET = 'test-secret';
+const IG_SECRET = 'ig-test-secret';
 const VERIFY_TOKEN = 'test-token';
 // Random port per run (see test-funnel.mjs): a lingering server from a
 // previous run would otherwise make this suite hit stale state.
@@ -28,14 +29,14 @@ const root = path.dirname(fileURLToPath(import.meta.url)) + '/..';
 const STORE_FILE = `/tmp/ig-v1-webhook-store-${process.pid}.json`;
 try { fs.unlinkSync(STORE_FILE); } catch { /* fresh seed */ }
 
-function sign(body) {
-  return 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
+function sign(body, secret = SECRET) {
+  return 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
 }
-async function postWebhook(payload) {
+async function postWebhook(payload, secret = SECRET) {
   const body = JSON.stringify(payload);
   const res = await fetch(`${BASE}/webhook`, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(body) },
+    headers: { 'Content-Type': 'application/json', 'X-Hub-Signature-256': sign(body, secret) },
     body,
   });
   return { status: res.status, text: await res.text() };
@@ -58,7 +59,7 @@ const receipt = (kind) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -88,9 +89,13 @@ try {
     ['4b. same message again (duplicate)', msg('mid-dup-1', 'cust-2', 'I want to order the black abaya')],
     ['5. refund request', msg('mid-refund-1', 'cust-3', 'I want a refund, the item arrived damaged')],
     ['6. DM to a different IG account (personal)', msgOtherAccount('mid-other-1', 'cust-9', 'بكام العباية الكلاسيك؟')],
+    // 7. Same price question, but signed with the Instagram app secret
+    // (IG_APP_SECRET) instead of APP_SECRET — Meta signs Instagram-Login
+    // webhooks with the Instagram secret, so this must also pass.
+    ['7. price question signed with IG_APP_SECRET', msg('mid-igsecret-1', 'cust-7', 'بكام العباية الكلاسيك؟'), IG_SECRET],
   ];
-  for (const [name, payload] of cases) {
-    const r = await postWebhook(payload);
+  for (const [name, payload, secret] of cases) {
+    const r = await postWebhook(payload, secret);
     check(`${name} -> 200 EVENT_RECEIVED`, r.status === 200 && r.text === 'EVENT_RECEIVED');
     await sleep(300);
   }
@@ -103,6 +108,7 @@ try {
   check('4. duplicate filtered (duplicate mid)', logs.includes('duplicate mid mid-dup-1'));
   check('5. refund flagged for human (no auto-promise)', logs.includes('flagged this for our team') || logs.includes('فريقنا'));
   check('6. DM to different IG account ignored', logs.includes('different IG account 888'));
+  check('7. IG_APP_SECRET signature accepted (620 SAR reply)', logs.includes('[inbox] From cust-7'));
   check('dry-run: no real Meta send attempted', !logs.includes('graph.instagram.com/v21.0') || logs.includes('[DRY RUN]'));
 } catch (err) {
   console.error('Test error:', err);
