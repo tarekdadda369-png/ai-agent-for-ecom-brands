@@ -1,21 +1,26 @@
-# Render deploy for instagram-sales-system-v1
+# Render deploy for instagram-sales-system-v2
 # Push this repo to GitHub, then in Render: New > Web Service > Deploy from GitHub
 # Render will read this file automatically.
+# NOTE: build:all builds the backend AND the React dashboard (frontend/dist),
+# which the server serves at / so /api stays same-origin.
 services:
   - type: web
-    name: instagram-sales-system-v1
+    name: instagram-sales-system-v2
     env: node
     plan: free
-    buildCommand: npm install && npm run build
+    buildCommand: npm install && npm run build:all
     startCommand: npm start
     envVars:
       - key: NODE_VERSION
-        value: 20
+        value: 24
       - key: LOG_ONLY
         value: "true"
       - key: PORT
         value: "3000"
       # Secrets — set these in Render dashboard > Environment, never in this file:
-      # VERIFY_TOKEN, APP_SECRET, IG_ID, PAGE_ACCESS_TOKEN
+      # VERIFY_TOKEN, APP_SECRET, IG_APP_SECRET, IG_APP_ID, IG_ID, PAGE_ACCESS_TOKEN
+      # SEED_PASSWORD (change from demo-1234!), SESSION_SECRET, TOKEN_ENC_KEY
       # META_GRAPH_BASE=https://graph.instagram.com
       # META_API_VERSION=v21.0
+      # DB_PATH defaults to data/sales.db (SQLite file on disk — note: Render
+      # free disks are ephemeral; move to Postgres/Supabase for paying clients)

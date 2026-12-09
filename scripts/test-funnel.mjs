@@ -29,7 +29,19 @@ const PORT = 3100 + Math.floor(Math.random() * 800);
 const BASE = `http://localhost:${PORT}`;
 const root = path.dirname(fileURLToPath(import.meta.url)) + '/..';
 const STORE_FILE = `/tmp/ig-v1-funnel-store-${process.pid}.json`;
+const DB_FILE = `/tmp/ig-v1-funnel-db-${process.pid}.db`;
 try { fs.unlinkSync(STORE_FILE); } catch { /* fresh seed */ }
+try { fs.unlinkSync(DB_FILE); } catch { /* fresh db */ }
+// v2: /api/* requires login — log in once and reuse the session cookie.
+let cookie = '';
+async function login() {
+  const r = await fetch(`${BASE}/api/auth/login`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ password: 'demo-1234' }),
+  });
+  if (!r.ok) throw new Error('login failed: ' + r.status);
+  cookie = r.headers.get('set-cookie')?.split(';')[0] ?? '';
+}
 
 function sign(body) {
   return 'sha256=' + crypto.createHmac('sha256', SECRET).update(body).digest('hex');
@@ -44,7 +56,7 @@ async function postWebhook(payload) {
   return { status: res.status, text: await res.text() };
 }
 async function getStats() {
-  const res = await fetch(`${BASE}/api/stats`);
+  const res = await fetch(`${BASE}/api/stats`, { headers: { Cookie: cookie } });
   return res.json();
 }
 const msg = (mid, sender, text, extra = {}) => ({
@@ -59,7 +71,7 @@ const comment = (id, username, text) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', STORE_DATA_FILE: STORE_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE, SEED_PASSWORD: 'demo-1234' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -73,6 +85,8 @@ const count = (needle) => logs.split(needle).length - 1;
 
 try {
   for (let i = 0; i < 30; i++) { if (logs.includes('listening')) break; await sleep(500); }
+  await login();
+  check('0. login works and /api/stats requires auth', cookie.includes('session='));
 
   // 1. Seeded stats from data/store.json (5 demo orders).
   const base = await getStats();
@@ -157,6 +171,7 @@ try {
   try { process.kill(-server.pid, 'SIGTERM'); } catch { /* group already dead */ }
   server.kill('SIGTERM');
   try { fs.unlinkSync(STORE_FILE); } catch { /* ignore */ }
+  try { fs.unlinkSync(DB_FILE); fs.unlinkSync(DB_FILE + '-wal'); fs.unlinkSync(DB_FILE + '-shm'); } catch { /* ignore */ }
 }
 console.log(failed ? '\n❌ SOME FUNNEL TESTS FAILED' : '\n✅ ALL FUNNEL TESTS PASSED');
 process.exit(failed ? 1 : 0);

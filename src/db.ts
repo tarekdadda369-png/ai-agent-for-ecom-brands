@@ -1,0 +1,567 @@
+/**
+ * db.ts — v2 SQLite storage. ONE module owns all SQL.
+ *
+ * Node 24 built-in `node:sqlite` (DatabaseSync) — no native builds.
+ * Tables: stores, sessions, oauth_states, conversations, messages,
+ * comments, orders, products, store_info, settings, human_queue.
+ *
+ * Swapping later: this module is the only place that touches SQL.
+ * To move to Postgres/Supabase, replace the DatabaseSync calls here
+ * with a pg/Supabase client behind the same exported functions —
+ * index.ts never writes SQL directly. (Supabase free tier is the
+ * planned production store; SQLite is the local/demo store.)
+ *
+ * Seeding (first boot, empty DB only): from the v1 JSON seed
+ * (data/store.json, or STORE_DATA_FILE when set, else the same
+ * seedStore() generator in store.ts) — 12 comments → 9 DMs → 5 orders,
+ * 3,100 SAR — plus src/products.json (3 abayas, SAR) and
+ * src/products-caftan.json (3 caftans, MAD). Single store first:
+ * the test_n8n demo store. The demo password comes from env
+ * SEED_PASSWORD (default 'demo-1234' for LOCAL testing only — the
+ * operator must change it; never commit a real password).
+ */
+import { DatabaseSync } from 'node:sqlite';
+import bcrypt from 'bcryptjs';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { seedStore, type StoreData } from './store.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const projectRoot = path.join(__dirname, '..');
+
+export function dbPath(): string {
+  if (process.env.DB_PATH) return process.env.DB_PATH;
+  return path.join(projectRoot, 'data', 'sales.db');
+}
+
+function resolveSeedFile(name: string): string | null {
+  // src/ in dev (tsx), dist/ after build — try both layouts.
+  const candidates = [
+    path.join(__dirname, name),
+    path.join(projectRoot, 'src', name),
+    path.join(projectRoot, name),
+  ];
+  for (const c of candidates) if (fs.existsSync(c)) return c;
+  return null;
+}
+
+function readJsonFile(file: string): any | null {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf-8'));
+  } catch {
+    return null;
+  }
+}
+
+let db: DatabaseSync | null = null;
+
+export function getDb(): DatabaseSync {
+  if (!db) throw new Error('db not initialised — call initDb() first');
+  return db;
+}
+
+const nowIso = () => new Date().toISOString();
+const uid = (p: string) => `${p}-${Date.now().toString(36)}-${crypto.randomBytes(4).toString('hex')}`;
+
+export type DbConfig = {
+  seedPassword?: string;
+  storeName?: string;
+  storeUsername?: string;
+  igId?: string;
+};
+
+export function initDb(cfg: DbConfig = {}): void {
+  if (db) return;
+  const file = dbPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  db = new DatabaseSync(file);
+  db.exec('PRAGMA journal_mode = WAL;');
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS stores (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, username TEXT NOT NULL,
+      password_hash TEXT NOT NULL, ig_id TEXT, ig_username TEXT,
+      access_token_enc TEXT, token_encrypted INTEGER NOT NULL DEFAULT 0,
+      token_expires_at TEXT, token_refreshed_at TEXT,
+      connection_ready INTEGER NOT NULL DEFAULT 0,
+      readiness_note TEXT, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sessions (
+      token TEXT PRIMARY KEY, store_id TEXT NOT NULL, expires_at TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS oauth_states (
+      state TEXT PRIMARY KEY, store_id TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS conversations (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, sender_id TEXT NOT NULL,
+      contact_name TEXT, platform TEXT NOT NULL DEFAULT 'instagram',
+      mode TEXT NOT NULL DEFAULT 'ai', status TEXT NOT NULL DEFAULT 'open',
+      last_message TEXT, last_message_at TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, conversation_id TEXT NOT NULL,
+      sender_id TEXT NOT NULL, direction TEXT NOT NULL, author_type TEXT NOT NULL,
+      event_type TEXT NOT NULL DEFAULT 'message', content_type TEXT NOT NULL DEFAULT 'text',
+      text TEXT, external_id TEXT UNIQUE, sent_at TEXT NOT NULL, created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
+    CREATE TABLE IF NOT EXISTS comments (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, post_id TEXT, username TEXT,
+      text TEXT, intent TEXT, status TEXT NOT NULL DEFAULT 'new',
+      buying_intent INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL,
+      post_name TEXT, replies_json TEXT NOT NULL DEFAULT '[]',
+      converted_conversation_id TEXT
+    );
+    CREATE TABLE IF NOT EXISTS orders (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, customer TEXT, sender TEXT,
+      product_id TEXT, product_name TEXT, size TEXT, city TEXT, name TEXT,
+      phone TEXT, price REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'SAR',
+      status TEXT NOT NULL DEFAULT 'new', created_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS products (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, name TEXT NOT NULL,
+      name_en TEXT, name_ar TEXT, name_fr TEXT, price REAL NOT NULL,
+      currency TEXT NOT NULL, sizes_json TEXT NOT NULL DEFAULT '[]',
+      stock_json TEXT NOT NULL DEFAULT '{}', fabric_en TEXT, fabric_ar TEXT,
+      raw_json TEXT NOT NULL DEFAULT '{}', updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS store_info (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, data_json TEXT NOT NULL, updated_at TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS human_queue (
+      id TEXT PRIMARY KEY, store_id TEXT NOT NULL, type TEXT NOT NULL,
+      sender TEXT, username TEXT, text TEXT, reason TEXT,
+      status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
+    );
+  `);
+  // Lightweight migration: DBs created before token auto-refresh have no
+  // token_refreshed_at column. ADD COLUMN is idempotent via the check.
+  const cols = db.prepare('PRAGMA table_info(stores)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'token_refreshed_at')) {
+    db.exec('ALTER TABLE stores ADD COLUMN token_refreshed_at TEXT');
+  }
+  seedIfEmpty(cfg);
+}
+
+function settingDefault(key: string, value: string): void {
+  db!.prepare('INSERT OR IGNORE INTO settings(key, value) VALUES (?, ?)').run(key, value);
+}
+
+function seedIfEmpty(cfg: DbConfig): void {
+  const storeCount = (db!.prepare('SELECT COUNT(*) AS n FROM stores').get() as any).n as number;
+  if (storeCount > 0) return;
+  const seedPassword = cfg.seedPassword ?? process.env.SEED_PASSWORD ?? 'demo-1234';
+  const storeName = cfg.storeName ?? 'Abaya Store — Demo';
+  const storeUsername = cfg.storeUsername ?? 'test_n8n';
+  const igId = cfg.igId ?? process.env.IG_ID ?? '';
+  const hash = bcrypt.hashSync(seedPassword, 10);
+  db!.prepare(
+    'INSERT INTO stores(id, name, username, password_hash, ig_id, connection_ready, readiness_note, created_at) VALUES (?, ?, ?, ?, ?, 0, ?, ?)',
+  ).run('store-1', storeName, storeUsername, hash, igId || null,
+    igId ? null : 'Instagram not connected yet — use Connect Instagram.',
+    nowIso());
+  settingDefault('agent_stopped', '0');
+  settingDefault('test_mode', '1');
+  settingDefault('capability_messages', '1');
+  settingDefault('capability_comments', '1');
+  settingDefault('sheets_imported', '0');
+  settingDefault('csv_imported', '0');
+  settingDefault('sheets_last_sync', '');
+  settingDefault('csv_file_name', '');
+
+  // --- Seed from the v1 JSON log.
+  let seed: StoreData | null = null;
+  const jsonFile = process.env.STORE_DATA_FILE && fs.existsSync(process.env.STORE_DATA_FILE)
+    ? process.env.STORE_DATA_FILE
+    : path.join(projectRoot, 'data', 'store.json');
+  if (fs.existsSync(jsonFile)) seed = readJsonFile(jsonFile) as StoreData;
+  if (!seed) seed = seedStore();
+
+  const insertConv = db!.prepare(
+    'INSERT OR IGNORE INTO conversations(id, store_id, sender_id, contact_name, platform, mode, status, last_message, last_message_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const dm of seed.dms ?? []) {
+    insertConv.run(dm.sender, 'store-1', dm.sender, dm.username || dm.sender, 'instagram', 'ai', 'open',
+      null, dm.lastMessageAt ?? dm.startedAt, dm.startedAt, dm.lastMessageAt ?? dm.startedAt);
+  }
+  const insertComment = db!.prepare(
+    'INSERT OR IGNORE INTO comments(id, store_id, post_id, username, text, intent, status, buying_intent, created_at, post_name, replies_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const c of seed.comments ?? []) {
+    const replies = c.publicReplied || c.privateReplied
+      ? JSON.stringify([{ author: storeName, text: 'Sent you the details in DM ❤️ — تم إرسال التفاصيل في الخاص ❤️', at: c.createdAt, ai: true }])
+      : '[]';
+    insertComment.run(c.id, 'store-1', c.postId, c.username, c.text, c.intent,
+      c.publicReplied || c.privateReplied ? 'ai_replied' : 'new',
+      c.intent ? 1 : 0, c.createdAt, c.postId ? `Post ${c.postId}` : 'Post', replies);
+  }
+  const insertOrder = db!.prepare(
+    'INSERT OR IGNORE INTO orders(id, store_id, customer, sender, product_id, product_name, size, city, name, phone, price, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const o of seed.orders ?? []) {
+    insertOrder.run(o.id, 'store-1', o.customer, o.sender, o.productId, o.productName, o.size, o.city, o.name, o.phone, o.priceSar, 'SAR', o.status, o.createdAt);
+  }
+  const insertHuman = db!.prepare(
+    'INSERT OR IGNORE INTO human_queue(id, store_id, type, sender, username, text, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const h of seed.humanQueue ?? []) {
+    insertHuman.run(h.id, 'store-1', h.type, h.sender, h.username, h.text, h.reason, h.status, h.createdAt);
+  }
+
+  // --- Seed products from both catalogs.
+  const products: any[] = [];
+  const abayaFile = resolveSeedFile('products.json');
+  const abaya = abayaFile ? readJsonFile(abayaFile) : null;
+  if (abaya?.products) {
+    for (const p of abaya.products) {
+      products.push({ id: p.id, name: p.name_en, name_en: p.name_en, name_ar: p.name_ar, name_fr: null,
+        price: p.price_sar, currency: abaya.currency ?? 'SAR', sizes: p.sizes ?? [], stock: p.stock ?? {},
+        fabric_en: p.fabric_en, fabric_ar: p.fabric_ar, raw: p });
+    }
+  }
+  const caftanFile = resolveSeedFile('products-caftan.json');
+  const caftan = caftanFile ? readJsonFile(caftanFile) : null;
+  if (caftan?.products) {
+    for (const p of caftan.products) {
+      products.push({ id: p.id, name: p.name_en, name_en: p.name_en, name_ar: p.name_ar, name_fr: p.name_fr ?? null,
+        price: p.price_mad, currency: caftan.currency ?? 'MAD', sizes: p.sizes ?? [], stock: p.stock ?? {},
+        fabric_en: p.fabric_en, fabric_ar: p.fabric_ar, raw: p });
+    }
+  }
+  const insertProduct = db!.prepare(
+    'INSERT OR IGNORE INTO products(id, store_id, name, name_en, name_ar, name_fr, price, currency, sizes_json, stock_json, fabric_en, fabric_ar, raw_json, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  );
+  for (const p of products) {
+    insertProduct.run(p.id, 'store-1', p.name, p.name_en, p.name_ar, p.name_fr, p.price, p.currency,
+      JSON.stringify(p.sizes), JSON.stringify(p.stock), p.fabric_en, p.fabric_ar, JSON.stringify(p.raw), nowIso());
+  }
+
+  // --- Seed store info (plain words) from the abaya catalog.
+  const delivery = abaya?.delivery
+    ? `Saudi: ${abaya.delivery.saudi?.cost_sar ?? ''} SAR (${abaya.delivery.saudi?.days ?? ''}) · Gulf: ${abaya.delivery.gulf?.cost_sar ?? ''} SAR (${abaya.delivery.gulf?.days ?? ''}). ${abaya.delivery.note_en ?? ''}`
+    : '';
+  const storeInfo = {
+    delivery,
+    returns: 'Returns and refunds are handled by a human from the store — the agent never promises a refund, it flags the chat for the store team.',
+    payment: (abaya?.payment ?? ['Cash on delivery']).join(', '),
+    hours: '',
+    about: `${storeName} — demo store for the Comment → DM → Buy system.`,
+  };
+  db!.prepare('INSERT OR IGNORE INTO store_info(id, store_id, data_json, updated_at) VALUES (?, ?, ?, ?)')
+    .run('default', 'store-1', JSON.stringify(storeInfo), nowIso());
+  console.log(`[db] Seeded SQLite store: ${seed.comments?.length ?? 0} comments, ${seed.dms?.length ?? 0} DMs, ${seed.orders?.length ?? 0} orders, ${products.length} products.`);
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+export function getSetting(key: string, fallback = ''): string {
+  const row = getDb().prepare('SELECT value FROM settings WHERE key = ?').get(key) as any;
+  return row ? String(row.value) : fallback;
+}
+export function setSetting(key: string, value: string): void {
+  getDb().prepare('INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').run(key, value);
+}
+
+// ---------------------------------------------------------------------------
+// Stores / sessions / OAuth states
+// ---------------------------------------------------------------------------
+export type StoreRow = {
+  id: string; name: string; username: string; password_hash: string;
+  ig_id: string | null; ig_username: string | null; access_token_enc: string | null;
+  token_encrypted: number; token_expires_at: string | null; token_refreshed_at: string | null;
+  connection_ready: number; readiness_note: string | null; created_at: string;
+};
+
+export function getStore(): StoreRow {
+  return getDb().prepare('SELECT * FROM stores ORDER BY id LIMIT 1').get() as StoreRow;
+}
+export function verifyStorePassword(password: string): boolean {
+  const store = getStore();
+  if (!store?.password_hash) return false;
+  try {
+    return bcrypt.compareSync(password, store.password_hash);
+  } catch {
+    return false;
+  }
+}
+export function createSession(storeId: string): { token: string; expiresAt: string } {
+  const token = crypto.randomBytes(32).toString('hex');
+  const expiresAt = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString();
+  getDb().prepare('INSERT INTO sessions(token, store_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
+    .run(token, storeId, expiresAt, nowIso());
+  return { token, expiresAt };
+}
+export function verifySession(token: string): StoreRow | null {
+  const row = getDb().prepare('SELECT * FROM sessions WHERE token = ?').get(token) as any;
+  if (!row || new Date(row.expires_at).getTime() < Date.now()) return null;
+  return getStore();
+}
+export function deleteSession(token: string): void {
+  getDb().prepare('DELETE FROM sessions WHERE token = ?').run(token);
+}
+export function createOAuthState(storeId: string): string {
+  const state = crypto.randomBytes(24).toString('hex');
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+  getDb().prepare('INSERT INTO oauth_states(state, store_id, created_at, expires_at) VALUES (?, ?, ?, ?)')
+    .run(state, storeId, nowIso(), expiresAt);
+  return state;
+}
+export function consumeOAuthState(state: string): boolean {
+  const row = getDb().prepare('SELECT * FROM oauth_states WHERE state = ?').get(state) as any;
+  if (!row) return false;
+  getDb().prepare('DELETE FROM oauth_states WHERE state = ?').run(state);
+  return new Date(row.expires_at).getTime() >= Date.now();
+}
+export function saveConnection(opts: {
+  igId: string; igUsername?: string | null; tokenEnc: string | null;
+  tokenEncrypted: boolean; tokenExpiresAt?: string | null; tokenRefreshedAt?: string | null;
+  ready: boolean; note?: string | null;
+}): void {
+  getDb().prepare(
+    'UPDATE stores SET ig_id = ?, ig_username = ?, access_token_enc = ?, token_encrypted = ?, token_expires_at = ?, token_refreshed_at = ?, connection_ready = ?, readiness_note = ? WHERE id = ?',
+  ).run(opts.igId, opts.igUsername ?? null, opts.tokenEnc, opts.tokenEncrypted ? 1 : 0,
+    opts.tokenExpiresAt ?? null, opts.tokenRefreshedAt ?? null, opts.ready ? 1 : 0, opts.note ?? null, 'store-1');
+}
+
+/** Mark a connection ready / not-ready without touching the token. */
+export function updateConnectionStatus(opts: { ready: boolean; note?: string | null }): void {
+  getDb().prepare(
+    'UPDATE stores SET connection_ready = ?, readiness_note = ? WHERE id = ?',
+  ).run(opts.ready ? 1 : 0, opts.note ?? null, 'store-1');
+}
+
+// ---------------------------------------------------------------------------
+// Conversations & messages
+// ---------------------------------------------------------------------------
+export type ConversationRow = {
+  id: string; store_id: string; sender_id: string; contact_name: string | null;
+  platform: string; mode: string; status: string; last_message: string | null;
+  last_message_at: string | null; created_at: string; updated_at: string;
+};
+
+export function ensureConversation(senderId: string, contactName?: string): ConversationRow {
+  const d = getDb();
+  d.prepare(
+    'INSERT OR IGNORE INTO conversations(id, store_id, sender_id, contact_name, platform, mode, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(senderId, 'store-1', senderId, contactName ?? senderId, 'instagram', 'ai', 'open', nowIso(), nowIso());
+  if (contactName) {
+    d.prepare('UPDATE conversations SET contact_name = ? WHERE id = ? AND (contact_name IS NULL OR contact_name = ?)')
+      .run(contactName, senderId, senderId);
+  }
+  return d.prepare('SELECT * FROM conversations WHERE id = ?').get(senderId) as ConversationRow;
+}
+
+export function getConversation(id: string): ConversationRow | null {
+  return (getDb().prepare('SELECT * FROM conversations WHERE id = ?').get(id) as ConversationRow) ?? null;
+}
+
+export function listConversations(): ConversationRow[] {
+  return getDb().prepare(
+    'SELECT * FROM conversations ORDER BY COALESCE(last_message_at, created_at) DESC, created_at DESC',
+  ).all() as ConversationRow[];
+}
+
+export function setConversationMode(id: string, mode: string): ConversationRow | null {
+  getDb().prepare('UPDATE conversations SET mode = ?, updated_at = ? WHERE id = ?').run(mode, nowIso(), id);
+  return getConversation(id);
+}
+
+export type MessageInput = {
+  conversationId: string; senderId: string; direction: 'inbound' | 'outbound';
+  authorType: 'customer' | 'ai' | 'human' | 'system'; text: string;
+  externalId?: string | null; eventType?: string; sentAt?: string;
+};
+export type MessageRow = {
+  id: number; conversation_id: string; sender_id: string; direction: string;
+  author_type: string; event_type: string; content_type: string; text: string | null;
+  external_id: string | null; sent_at: string; created_at: string;
+};
+
+export function messageExistsByMid(mid: string): boolean {
+  const row = getDb().prepare('SELECT id FROM messages WHERE external_id = ?').get(mid) as any;
+  return !!row;
+}
+
+export function addMessage(input: MessageInput): MessageRow {
+  const d = getDb();
+  const sentAt = input.sentAt ?? nowIso();
+  // Dedupe by mid: a live-merge or a webhook retry must never double-store.
+  if (input.externalId) {
+    const existing = d.prepare('SELECT * FROM messages WHERE external_id = ?').get(input.externalId) as MessageRow | undefined;
+    if (existing) return existing;
+  }
+  const res = d.prepare(
+    'INSERT INTO messages(conversation_id, sender_id, direction, author_type, event_type, content_type, text, external_id, sent_at, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(input.conversationId, input.senderId, input.direction, input.authorType,
+    input.eventType ?? 'message', 'text', input.text, input.externalId ?? null, sentAt, sentAt);
+  d.prepare('UPDATE conversations SET last_message = ?, last_message_at = ?, updated_at = ? WHERE id = ?')
+    .run(input.text, sentAt, nowIso(), input.conversationId);
+  return d.prepare('SELECT * FROM messages WHERE id = ?').get(Number(res.lastInsertRowid)) as MessageRow;
+}
+
+export function getMessages(conversationId: string): MessageRow[] {
+  return getDb().prepare(
+    'SELECT * FROM messages WHERE conversation_id = ? ORDER BY created_at ASC, id ASC',
+  ).all(conversationId) as MessageRow[];
+}
+
+export function getLastInbound(conversationId: string): MessageRow | null {
+  return (getDb().prepare(
+    "SELECT * FROM messages WHERE conversation_id = ? AND direction = 'inbound' ORDER BY created_at DESC, id DESC LIMIT 1",
+  ).get(conversationId) as MessageRow) ?? null;
+}
+
+export function getLastOutboundAt(conversationId: string): string | null {
+  const row = getDb().prepare(
+    "SELECT MAX(sent_at) AS t FROM messages WHERE conversation_id = ? AND direction = 'outbound'",
+  ).get(conversationId) as any;
+  return row?.t ?? null;
+}
+
+// ---------------------------------------------------------------------------
+// Comments
+// ---------------------------------------------------------------------------
+export type CommentRow = {
+  id: string; store_id: string; post_id: string | null; username: string | null;
+  text: string | null; intent: string | null; status: string; buying_intent: number;
+  created_at: string; post_name: string | null; replies_json: string;
+  converted_conversation_id: string | null;
+};
+
+export function upsertComment(c: {
+  id: string; postId?: string; username?: string; text: string; intent?: string;
+  status: string; buyingIntent: boolean; createdAt?: string; postName?: string;
+  replies?: { author: string; text: string; at: string; ai: boolean }[];
+}): CommentRow {
+  const d = getDb();
+  const createdAt = c.createdAt ?? nowIso();
+  d.prepare(
+    `INSERT INTO comments(id, store_id, post_id, username, text, intent, status, buying_intent, created_at, post_name, replies_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET status = excluded.status, replies_json = excluded.replies_json`,
+  ).run(c.id, 'store-1', c.postId ?? '', c.username ?? '', c.text, c.intent ?? '', c.status,
+    c.buyingIntent ? 1 : 0, createdAt, c.postName ?? (c.postId ? `Post ${c.postId}` : 'Post'),
+    JSON.stringify(c.replies ?? []));
+  return d.prepare('SELECT * FROM comments WHERE id = ?').get(c.id) as CommentRow;
+}
+
+export function getComment(id: string): CommentRow | null {
+  return (getDb().prepare('SELECT * FROM comments WHERE id = ?').get(id) as CommentRow) ?? null;
+}
+
+export function listComments(): CommentRow[] {
+  return getDb().prepare('SELECT * FROM comments ORDER BY created_at DESC').all() as CommentRow[];
+}
+
+export function commentCountForPost(postId: string): number {
+  const row = getDb().prepare('SELECT COUNT(*) AS n FROM comments WHERE post_id = ?').get(postId) as any;
+  return Number(row?.n ?? 0);
+}
+
+export function addCommentReply(id: string, reply: { author: string; text: string; at: string; ai: boolean }, status: string): CommentRow | null {
+  const row = getComment(id);
+  if (!row) return null;
+  const replies = JSON.parse(row.replies_json || '[]') as any[];
+  replies.push(reply);
+  getDb().prepare('UPDATE comments SET replies_json = ?, status = ? WHERE id = ?')
+    .run(JSON.stringify(replies), status, id);
+  return getComment(id);
+}
+
+// ---------------------------------------------------------------------------
+// Orders / products / store info / human queue
+// ---------------------------------------------------------------------------
+export type OrderRow = {
+  id: string; store_id: string; customer: string | null; sender: string | null;
+  product_id: string | null; product_name: string | null; size: string | null;
+  city: string | null; name: string | null; phone: string | null;
+  price: number; currency: string; status: string; created_at: string;
+};
+
+export function insertOrder(o: {
+  id?: string; customer?: string; sender?: string; productId?: string; productName?: string;
+  size?: string; city?: string; name?: string; phone?: string; price: number;
+  currency?: string; status?: string; createdAt?: string;
+}): OrderRow {
+  const id = o.id ?? uid('ord');
+  getDb().prepare(
+    'INSERT OR IGNORE INTO orders(id, store_id, customer, sender, product_id, product_name, size, city, name, phone, price, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, 'store-1', o.customer ?? '', o.sender ?? '', o.productId ?? '', o.productName ?? '',
+    o.size ?? '', o.city ?? '', o.name ?? '', o.phone ?? '', o.price, o.currency ?? 'SAR',
+    o.status ?? 'new', o.createdAt ?? nowIso());
+  return getDb().prepare('SELECT * FROM orders WHERE id = ?').get(id) as OrderRow;
+}
+
+export function listOrders(): OrderRow[] {
+  return getDb().prepare('SELECT * FROM orders ORDER BY created_at DESC').all() as OrderRow[];
+}
+
+export type ProductRow = {
+  id: string; store_id: string; name: string; name_en: string | null; name_ar: string | null;
+  name_fr: string | null; price: number; currency: string; sizes_json: string;
+  stock_json: string; fabric_en: string | null; fabric_ar: string | null;
+  raw_json: string; updated_at: string;
+};
+
+export function listProducts(): ProductRow[] {
+  return getDb().prepare('SELECT * FROM products ORDER BY name ASC').all() as ProductRow[];
+}
+
+export function replaceProducts(products: {
+  id: string; name: string; name_en?: string | null; name_ar?: string | null; name_fr?: string | null;
+  price: number; currency: string; sizes?: string[]; stock?: number | Record<string, number> | null;
+  fabric_en?: string | null; fabric_ar?: string | null; raw?: any;
+}[]): ProductRow[] {
+  const d = getDb();
+  const keep = new Set(products.map((p) => p.id));
+  for (const existing of listProducts()) {
+    if (!keep.has(existing.id)) d.prepare('DELETE FROM products WHERE id = ?').run(existing.id);
+  }
+  const upsert = d.prepare(
+    `INSERT INTO products(id, store_id, name, name_en, name_ar, name_fr, price, currency, sizes_json, stock_json, fabric_en, fabric_ar, raw_json, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT(id) DO UPDATE SET name = excluded.name, name_en = excluded.name_en, name_ar = excluded.name_ar,
+       name_fr = excluded.name_fr, price = excluded.price, currency = excluded.currency,
+       sizes_json = excluded.sizes_json, stock_json = excluded.stock_json,
+       fabric_en = excluded.fabric_en, fabric_ar = excluded.fabric_ar, raw_json = excluded.raw_json, updated_at = excluded.updated_at`,
+  );
+  for (const p of products) {
+    upsert.run(p.id, 'store-1', p.name, p.name_en ?? null, p.name_ar ?? null, p.name_fr ?? null,
+      p.price, p.currency, JSON.stringify(p.sizes ?? []), JSON.stringify(p.stock ?? {}),
+      p.fabric_en ?? null, p.fabric_ar ?? null, JSON.stringify(p.raw ?? p), nowIso());
+  }
+  return listProducts();
+}
+
+export function getStoreInfo(): Record<string, any> {
+  const row = getDb().prepare("SELECT data_json FROM store_info WHERE id = 'default'").get() as any;
+  try {
+    return row ? JSON.parse(row.data_json) : {};
+  } catch {
+    return {};
+  }
+}
+
+export function setStoreInfo(data: Record<string, any>): Record<string, any> {
+  getDb().prepare(
+    "INSERT INTO store_info(id, store_id, data_json, updated_at) VALUES ('default', 'store-1', ?, ?) ON CONFLICT(id) DO UPDATE SET data_json = excluded.data_json, updated_at = excluded.updated_at",
+  ).run(JSON.stringify(data), nowIso());
+  return getStoreInfo();
+}
+
+export function insertHuman(item: {
+  id?: string; type: string; sender?: string; username?: string; text?: string; reason?: string; status?: string; createdAt?: string;
+}): void {
+  const id = item.id ?? uid('hq');
+  getDb().prepare(
+    'INSERT OR IGNORE INTO human_queue(id, store_id, type, sender, username, text, reason, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+  ).run(id, 'store-1', item.type, item.sender ?? '', item.username ?? '', item.text ?? '',
+    item.reason ?? '', item.status ?? 'open', item.createdAt ?? nowIso());
+}
+
+export function getHumanQueueForSender(sender: string): { id: string; type: string; username: string; text: string; reason: string; status: string; created_at: string }[] {
+  return getDb().prepare('SELECT * FROM human_queue WHERE sender = ? ORDER BY created_at DESC').all(sender) as any[];
+}

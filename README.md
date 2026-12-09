@@ -1,192 +1,119 @@
-# Instagram Sales System — v1: Comment → DM → Buy
+# Instagram Sales System — v2
 
-The system Tarek sells to MENA ecommerce stores. Not a chatbot demo —
-a complete funnel, built in code (Node.js + TypeScript + Express),
-extended from the demo at `~/workspace/instagram-sales-agent-demo/`
-(the webhook gateway, signature check and DM filtering are reused
-unchanged; this folder adds comments, order capture and the panel).
+Comment → DM → Buy for Instagram stores, with a client panel.
 
-**Demo store:** a Saudi abaya store — 3 products, prices in SAR,
-delivery Saudi 25 SAR / Gulf 45 SAR, cash on delivery.
-Swap `src/products.json` for any store.
+- A customer comments "بكام؟" → the system replies once in public + once in private DM.
+- The customer DMs → the agent answers price / size / stock / delivery, and takes the order (name, phone, city, size).
+- Refunds, complaints and custom requests go to a human, never an auto-promise.
+- The store owner logs into the panel, sees numbers, a funnel graph, orders, chats needing a human, and can stop the agent or switch on test mode.
+- **Safe by default:** `LOG_ONLY=true` — replies are logged, never sent, until the owner flips test mode off.
 
-> **Safety first:** the system runs in dry-run mode by default
-> (`LOG_ONLY=true`). It logs what it *would* send. It sends nothing
-> real until you set `LOG_ONLY=false` and add real tokens.
-> No real secrets are in this repo — only placeholders in `.env.example`.
+## How the data works (hybrid — read this first)
 
----
+**The webhook-fed database is the primary source.** Meta sends every DM and comment to our webhook in under a second and we save it immediately, so panel reads are instant. We save everything because:
 
-## The system goal — in one line
+- Meta has **no global "list all comments" endpoint** (only per-media comments), so a comments list can only come from saved webhook data.
+- Orders, per-chat modes, the human queue and notes are **our data, not Meta's**.
+- Live-fetching everything on every panel load would be slow and hit Meta rate limits.
 
-**A buyer comments "بكام؟" → the system guides them to DM →
-in DM it guides them to buy → the store watches it all on a
-control + tracking panel.**
+**Live Meta fetch on open fills gaps.** When the client opens a conversation (`GET /api/conversations/:id`), the server also fetches the latest messages live from Meta (`GET /me/conversations` → thread messages, 5s timeout) and merges anything missing into the DB — e.g. messages the store owner sent from the Instagram phone app. Dedupe is by message id, so no duplicates. The fetch is read-only, so it runs even in `LOG_ONLY`. If Meta fails or times out, the server logs a warning and returns the saved thread — it never fails the page.
 
-```
-Comment "بكام؟ / Le prix svp"
-        │  1 public reply ("Sent you the details in DM ❤️")
-        │  + 1 private reply with price / sizes / delivery
-        ▼
-DM: price → size → stock → delivery → order
-        │  name → phone → city → size → order logged
-        ▼
-Panel (/panel): Comments handled · DMs started · Orders + value
-        + funnel drop-off + orders to confirm + chats needing a human
-```
+**No fake data, ever.** If the API is down, the panel shows a big error state, never demo conversations or orders. Demo data exists only in the backend seed (the demo store) and behind the frontend `VITE_DEMO_MODE=true` build flag, clearly badged.
 
-## What's in v1
+## Token lifecycle (auto-refresh — read this)
 
-| Part | File | What it does |
-|---|---|---|
-| **Comment handling** | `src/index.ts` — `handleComment()` | Webhook `entry.changes` with `field: 'comments'`. Only the store's own posts. Ignores own comments, empty/spam comments, and comments with no buying intent. Price/size/delivery/availability keywords in Arabic, French and English (`بكام`, `prix`, `price`, `taille`, `size`, `livraison`, `delivery`, `dispo`, `متوفر`…). Complaints get a short public apology + a human flag, never a sales reply. |
-| **One private reply, ever** | `src/store.ts` — `recordComment()` | The comment id is recorded *before* sending. A second delivery of the same comment is dropped as `duplicate comment … — already replied once`. Meta allows 1 private reply per comment, within 7 days. |
-| **DM → Buy** | `src/index.ts` — `ruleBasedReply()` | Reused from the demo: price/size/stock/delivery from `products.json` (never invented), order flow name → phone → city → size. **New:** when the order completes it is written to `data/store.json` with status `new` (needs confirming). Refunds/complaints/custom go to the human queue, never an auto-promise. |
-| **Data log** | `src/store.ts` + `data/store.json` | One JSON file, not a database — on purpose for v1 (see below). Comments, DMs, orders, human queue, activity log. Seeded with 5 demo orders (3,100 SAR) so the panel is demonstrable before the first real customer. |
-| **Control + tracking panel** | `src/panel.ts`, served at `GET /panel` | 3 big numbers, funnel with drop-off %, orders needing confirmation, chats needing a human, recent activity. Arabic + English, mobile-friendly, no external assets. Reads ONLY from `data/store.json` — nothing is hard-coded. `GET /api/stats` returns the same numbers as JSON. |
-| **Gateway (reused)** | `src/index.ts` — `filterEvent()` | Webhook verification, HMAC SHA-256 signature check, 200-ack-first then async processing, filtering of echoes, delivery/read receipts, reactions, non-text messages and duplicate `mid`s. |
+Instagram long-lived tokens last **60 days** and, once expired, **cannot be refreshed** — the store would have to log in again. The server renews them by itself, so nobody has to remember:
 
-## Why JSON, not a database (yet)
+- **When:** the server refreshes a token once it is older than 7 days, or when it expires within 14 days. A token older than 7 days is renewed, so every token stays at least 53 days from expiry.
+- **Rules (Meta):** a token must be at least 24 hours old to refresh. Each refresh restarts the 60 days — the new expiry is read from Meta's response, never guessed.
+- **Triggers:** once at server startup, every 24 hours, and on every Connections page load (opportunistic — it only calls Meta when a token is actually due). Render free sleeps, so the 24h timer alone is not reliable; startup + page-load checks are what actually cover it.
+- **If a token expires:** the connection is marked not ready, the panel shows "Token expired — reconnect Instagram" in amber with a Reconnect button, and auto-refresh stops trying (Meta can't revive it).
+- **Manual:** the Connections page has a "Refresh now" button (`POST /api/connections/:id/refresh-token`). It refuses with `too_soon` if the token is under 24h old.
+- **The panel shows it:** under the Instagram card — "Token renews automatically · expires in X days", amber warning under 7 days, expired state + Reconnect button when expired.
+- **Never change `TOKEN_ENC_KEY` after a store connects** — stored tokens are encrypted with it and can't be decrypted with a different key (the store would have to reconnect).
 
-Tarek has no big coding background and the pilot stores have <50
-products. A JSON file is inspectable: open `data/store.json` and you
-can SEE every comment, DM and order. A store owner can understand it,
-and a developer can replace it later. The seam is `src/store.ts` —
-swap `load/save` for Postgres calls and nothing else changes.
-Move to a database when there are 10+ live clients or two servers.
-
-## How Comment → DM → Buy works end-to-end
-
-1. **Comment arrives.** Meta POSTs `/webhook` with
-   `entry[].changes[] = { field: 'comments', value: { id, text,
-   media: { id }, from: { id, username } } }`.
-   (This is a *different* shape from DM webhooks, which use
-   `entry[].messaging[]` — the server handles both in one endpoint.)
-2. **Filter.** Own comment? Empty? No buying intent? Already replied?
-   → logged and dropped, with the reason.
-3. **Reply twice, once each.** Short public reply on the post, then
-   ONE private reply in DM with the product details and a call to
-   order in DM. Both are logged as `[DRY RUN]` until `LOG_ONLY=false`.
-4. **DM flow.** The customer replies in DM. The agent answers from
-   the catalog, collects name → phone → city → size, confirms the
-   order and writes it to the log with status `new`.
-5. **Panel.** The store opens `/panel` and sees: 12 comments handled,
-   9 DMs started, 5 orders (3,100 SAR) — funnel 12 → 9 (75%) →
-   5 (56% of DMs) — plus which orders still need a phone call to
-   confirm and which chats need a human.
-
-## Meta rules this system honours
-
-- **Professional accounts only** (Business / Creator). Personal
-  accounts have no API access.
-- **Reply-only:** you can only message someone who messaged you
-  first. No cold DMs — this code has no way to send one.
-- **1 private reply per comment**, within 7 days of the comment
-  (during a Live, only while it is on air). Enforced by the
-  comment-id dedup in `data/store.json`.
-- **24-hour DM window:** free replies for 24h after the customer's
-  last message. A human-agent tag extends it to 7 days but needs
-  separate Meta approval. Not yet tracked per sender (see TODO).
-- **1,000-byte limit** per DM: messages are split on byte length,
-  never mid-emoji.
-- **200 ack first:** Meta is answered immediately, work happens
-  async — otherwise Meta retries and the customer gets duplicates.
-
-## Run it
+## Run locally
 
 ```bash
-cd instagram-sales-system-v1
+cd instagram-sales-system-v2
 npm install
-cp .env.example .env   # fill VERIFY_TOKEN, APP_SECRET; keep LOG_ONLY=true
-npm run dev            # http://localhost:3000
-# Panel:  http://localhost:3000/panel
-# Stats:  http://localhost:3000/api/stats
-# Webhook: GET/POST http://localhost:3000/webhook
+npm run build:all        # backend (tsc) + frontend (Vite) — serves the panel at /
+npm test                 # webhook + funnel + v2 API tests (118 checks)
+npm run dev              # tsx, http://localhost:3000
+# or: npm start          # compiled build
 ```
 
-### 60-second demo (what to show a store)
+Open http://localhost:3000 — the panel (login page) is served at `/`.
+Log in with the seed password (see below). The legacy server panel is still at `/panel`.
 
-1. Open `http://localhost:3000/panel` — seeded numbers:
-   12 comments, 9 DMs, 5 orders, 3,100 SAR.
-2. Run `npm run test:funnel` in another terminal (or show its output):
-   a "بكام؟" comment gets a public + private reply, the duplicate is
-   ignored, a DM order is taken and logged, the panel total moves
-   3,100 → 3,720 SAR.
-3. Point at the funnel: "12 commented → 9 came to DM → 5 ordered.
-   The gap between comments and DMs is the money you are losing
-   today."
+## Login
 
-## Test it
+One password per store, stored as a bcrypt hash in the SQLite DB.
+Seeded from `SEED_PASSWORD` on first boot (default `demo-1234` — local demo only).
+**Change it before any real use:** set `SEED_PASSWORD` to a strong password before the first run, or rotate it later via the DB. Sessions are HttpOnly cookies.
+
+## Environment variables
+
+Copy `.env.example` to `.env`. Never commit a real `.env`.
+
+| Var | What it is |
+|---|---|
+| `VERIFY_TOKEN` | Your own verify token (same value in Meta webhook settings). |
+| `APP_SECRET` | Meta App Secret (Settings → Basic). |
+| `IG_APP_SECRET` | **Instagram app secret** (Instagram → API setup with Instagram login → Business login settings). Meta signs Instagram-Login webhooks with THIS secret, not `APP_SECRET`. The server accepts either. |
+| `IG_APP_ID` | Instagram App ID (same page as `IG_APP_SECRET`). Needed for Connect Instagram (OAuth). |
+| `IG_ID` | Instagram Business ID of the store account (the `17841…` number). |
+| `PAGE_ACCESS_TOKEN` | Long-lived Instagram user access token with `instagram_business_manage_messages`. Per store. |
+| `META_GRAPH_BASE` | `https://graph.instagram.com` (default). |
+| `META_API_VERSION` | `v21.0` (default). |
+| `LOG_ONLY` | `true` = log replies, don't send. Default `true`. |
+| `DB_PATH` | SQLite file, default `data/sales.db`. |
+| `SEED_PASSWORD` | First-boot panel password (default `demo-1234`). |
+| `SESSION_SECRET` | Signs session cookies. Set a long random value in production. |
+| `TOKEN_ENC_KEY` | Encrypts stored OAuth tokens (AES-256-GCM). If unset, tokens are stored unencrypted and the server warns loudly. Never change it after a store connects. |
+| `FRONTEND_URL` | Public URL of this service (used in the OAuth redirect). Defaults to `/`. |
+| `PORT` | `3000` (default). |
+
+## What the server does
+
+- `POST /webhook` — Meta webhook: verify signature (`APP_SECRET` or `IG_APP_SECRET`), return 200 fast, process in background, filter echoes/receipts/reactions/own messages/non-text/duplicates, ignore events for other IG accounts (recipient filter).
+- `GET /api/health` — uptime check JSON.
+- `GET /` — the React panel (login → Home dashboard).
+- `GET /panel` — legacy server-rendered panel (public, kept from v1).
+- Auth: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`.
+- `GET /api/stats` — comments / DMs / orders / revenue / funnel / human queue.
+- `GET /api/conversations`, `GET /api/conversations/:id` (+ live Meta merge), `PATCH /api/conversations/:id/mode`, `POST /api/conversations/:id/messages` (human reply — really sends, refuses outside the 24h window), `GET /api/conversations/:id/contact`.
+- `GET /api/connections`, `PATCH /api/connections/:id/capability`, `POST /api/connections/:id/refresh-token` (manual token renewal — see Token lifecycle).
+- `GET /api/comments`, `POST /api/connections/:id/comments/:commentId/replies`.
+- `GET /api/sources`, `GET /api/orders`, `GET/PUT /api/products`, `GET/PUT /api/store-info`.
+- `POST /api/agent/stop`, `POST /api/agent/start`, `GET/PUT /api/agent/test-mode`.
+- `GET /auth/meta/instagram/start`, `GET /auth/meta/instagram/callback` — Instagram Login OAuth (code → long-lived token, stored encrypted, webhook subscription, saves `IG_ID`).
+
+## Panel (frontend/)
+
+Vite + React 19 + TypeScript + Tailwind 4, same dark "Noir Glass" design as the dashboard repo. Pages: Home (numbers, funnel graph, orders, human queue, Stop button, test mode), Conversations (Instagram inbox; WhatsApp/Messenger are honest "coming soon"), Comments (Instagram only), Connections (Connect Instagram), Sources (Sheets import + CSV/Excel + Documents), Products (editable table + CSV export/import + Store info box), Settings. French + Arabic + English. Mobile-first: single column on phones, big tap targets, bottom nav.
+
+## Tests
 
 ```bash
-npm test            # both suites: webhooks (14 checks) + funnel (35 checks)
-npm run test:webhooks   # DM gateway: verification, echo/receipt/duplicate filtering, refund handoff
-npm run test:funnel     # full funnel on a FRESH seed store (temp file, deleted after):
-                        #   price comment → public + ONE private reply
-                        #   same comment again → ignored, private reply still sent once
-                        #   non-buying comment → ignored
-                        #   DM price question → 620 SAR answer
-                        #   DM order (name → phone → city → size M) → order logged, 3100 → 3720 SAR
-                        #   refund DM → human queue 1 → 2
-                        #   /panel renders the new order + total
+npm test   # 118 checks: 17 webhook + 34 funnel + 67 v2 API (auth, threads, modes,
+           # comments, products, orders, agent stop/start, test mode, OAuth start,
+           # hybrid live-merge with a stub Meta server, panel price edit → reply,
+           # token auto-refresh + manual refresh with a stub refresh endpoint)
 ```
 
-Tests use a random port per run and a throwaway store file, so
-re-running them never hits a stale server or stale data.
+`LOG_ONLY=true` in all tests — no real DM is ever sent.
 
-## Deploy (same as the demo)
+## Deploy
 
-Any host with Node 20+ and public HTTPS. Meta must reach it.
+See [DEPLOY.md](DEPLOY.md) for the exact GitHub push + Render steps. **Do not deploy until tested and Tarek confirms.**
 
-**Railway (easiest):** push to a private GitHub repo → New Project →
-Deploy from GitHub → add the `.env.example` variables → use
-`https://…up.railway.app/webhook` as the Meta callback URL.
+## Limits / TODO (honest)
 
-**Render:** New Web Service → Node → Build `npm install && npm run build`,
-Start `npm start`, same env vars.
-
-**VPS (~$5/mo):** `git clone` → `npm install && npm run build` →
-run under pm2, Caddy/Nginx for HTTPS.
-
-### Connect Tarek's verified Meta app
-
-1. Deploy over public HTTPS (Meta can't reach `localhost`).
-2. developers.facebook.com → the verified app → Instagram product →
-   webhook callback `https://<domain>/webhook`, verify token =
-   `VERIFY_TOKEN`, subscribe to `messages` **and `comments`**
-   (feed — this is what delivers comment webhooks; without it,
-   step 1 never fires).
-3. Instagram app → Settings → Messages → Connected tools →
-   **Allow access to messages** ON.
-4. Put `IG_ID` + long-lived token in `.env`, swap
-   `src/products.json` for the pilot store's catalog, keep
-   `LOG_ONLY=true` until a test comment + test DM get the right
-   replies, then `LOG_ONLY=false`.
-
-## What is still TODO for production
-
-- [ ] **Database per client:** move `data/store.json` to Postgres
-      (one row per client: `ig_id`, encrypted token, catalog,
-      prompt, language/tone). Today: one store, one token, one file.
-- [ ] **Auth for the panel:** per-client login. Today `/panel` has
-      no auth — demo only, never expose it publicly with real
-      customer names/phones.
-- [ ] **Token refresh:** long-lived Instagram tokens expire (~60
-      days). Scheduled refresh + expiry alerts, or a client's
-      system silently stops.
-- [ ] **24h-window tracking:** store `last_customer_message_at`
-      per sender; don't attempt a free reply after 24h.
-- [ ] **Queue + retries:** if Meta's send API fails, retry with
-      backoff and log it — never retry blindly (duplicates), never
-      drop silently.
-- [ ] **Comment webhooks in the Meta dashboard:** subscribe to the
-      `comments` field explicitly and verify it fires for the
-      pilot store's posts (it is a separate subscription from
-      `messages`).
-- [ ] **Rate limits & abuse guard:** cap replies per sender, ignore
-      spam bursts, kill-switch per client.
-- [ ] **Advanced Access / app review per client:** each client's
-      Instagram account must grant the Meta app the messaging +
-      comment permissions. Document the exact click-path for a
-      non-technical store owner, or onboarding stalls.
-- [ ] **Tests in CI:** run `npm test` on every push.
+- **SQLite file on disk.** On Render free, the disk resets on redeploy — customer data would be lost. Paying clients need the Postgres/Supabase swap (the storage module in `src/db.ts` is the one place to swap).
+- **OAuth callback untested live.** The code paths are implemented, but a real Meta code exchange has not been run yet. Do a real Connect Instagram run before promising clients.
+- **`/panel` is still public** (legacy v1). Put it behind login or remove it before real clients.
+- **No CSV/Sheets import endpoint yet.** Sources honestly report `needs_setup` until one lands; the panel's CSV import works client-side for products.
+- **Stats totals are SAR** (`totalValueSar`) — the demo store is SAR. Multi-currency totals need a follow-up.
+- **Delivery/payment in rule-based replies** still come from `src/products.json`; the panel's Store info box feeds the AI prompt. Moving delivery into the DB is a follow-up.
+- **Phone check:** the panel was verified by build + responsive-class audit, not a real phone render. Check it on a real phone before the first client demo, especially the 7-item bottom nav.

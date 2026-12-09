@@ -27,7 +27,9 @@ const root = path.dirname(fileURLToPath(import.meta.url)) + '/..';
 // Throwaway store file: this suite's DMs would otherwise mutate the
 // demo seed in data/store.json (extra DMs + a human item).
 const STORE_FILE = `/tmp/ig-v1-webhook-store-${process.pid}.json`;
+const DB_FILE = `/tmp/ig-v1-webhook-db-${process.pid}.db`;
 try { fs.unlinkSync(STORE_FILE); } catch { /* fresh seed */ }
+try { fs.unlinkSync(DB_FILE); } catch { /* fresh db */ }
 
 function sign(body, secret = SECRET) {
   return 'sha256=' + crypto.createHmac('sha256', secret).update(body).digest('hex');
@@ -59,7 +61,7 @@ const receipt = (kind) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -117,6 +119,7 @@ try {
   try { process.kill(-server.pid, 'SIGTERM'); } catch { /* group already dead */ }
   server.kill('SIGTERM');
   try { fs.unlinkSync(STORE_FILE); } catch { /* ignore */ }
+  try { fs.unlinkSync(DB_FILE); fs.unlinkSync(DB_FILE + '-wal'); fs.unlinkSync(DB_FILE + '-shm'); } catch { /* ignore */ }
 }
 console.log(failed ? '\n❌ SOME TESTS FAILED' : '\n✅ ALL WEBHOOK TESTS PASSED');
 process.exit(failed ? 1 : 0);
