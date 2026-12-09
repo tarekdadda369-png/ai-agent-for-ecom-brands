@@ -1,91 +1,71 @@
-# Deploy v2 — GitHub + Render (do NOT run until Tarek confirms)
+# Deploy v2 — GitHub + Render
 
-> v2 is built and tested locally only. Nothing below has been executed.
-> Do the steps in order. Secrets go only in Render Environment — never in
+> v2 was pushed to the v1 repo on 2026-12-09 (commit `bd9778e3`, 51 files).
+> It REPLACES v1 in that repo. Secrets go only in Render Environment — never in
 > git, never in chat.
 
 ## 0. Before you start
 
-- `npm install && npm run build:all && npm test` green locally (105 checks).
+- `npm install && npm run build:all && npm test` green locally (118 checks).
 - Pick a strong panel password — you will set it as `SEED_PASSWORD` in Render.
 - Have ready (from Meta, same app as v1): `APP_SECRET`, `IG_APP_SECRET`,
   `IG_APP_ID`, `VERIFY_TOKEN`, `IG_ID`, `PAGE_ACCESS_TOKEN`.
 
-## 1. Push to GitHub
+## 1. GitHub — DONE
 
-Create a new repo (or reuse the v1 repo on a new branch — a new repo is cleaner):
+Code is in `tarekdadda369-png/ai-agent-for-ecom-brands`, branch `main`
+(v2 pushed 2026-12-09, replacing v1). No new repo.
 
-**Option A — new repo (recommended):**
-```bash
-cd ~/workspace/instagram-sales-system-v2
-# 1. Create the repo on github.com (New repository), e.g. instagram-sales-system-v2
-# 2. Then:
-git init
-git add -A
-git commit -m "v2: SQLite + auth + OAuth + React panel (Comment → DM → Buy)"
-git branch -M main
-git remote add origin https://github.com/tarekdadda369-png/instagram-sales-system-v2.git
-git push -u origin main
-```
+## 2. Render — the existing service auto-deploys v2
 
-**Option B — with the Muse GitHub snapshot push** (same tool used for v1):
-push the files below to `tarekdadda369-png/instagram-sales-system-v2`, branch `main`.
-Include: `.env.example`, `.gitignore`, `README.md`, `DEPLOY.md`, `render.yaml`,
-`package.json`, `package-lock.json`, `tsconfig.json`, `src/*`, `scripts/*`,
-`data/store.json`, `frontend/*` (except `frontend/node_modules`, `frontend/dist`).
-Never push: `.env`, `node_modules/`, `dist/`, `frontend/dist/`, `data/*.db*`.
+The existing Render service `ai-agent-for-ecom-brands` watches this repo and
+deploys on every push to `main`. The v2 push already triggered a deploy.
+Do these two things in the Render dashboard for that service:
 
-Verify on GitHub: repo shows the files above, `README.md` renders, and
-`frontend/src/App.tsx` exists.
-
-## 2. Create the Render service
-
-1. Render dashboard → **New → Web Service** → **Build and deploy from a Git repository** → pick the v2 repo.
-2. Render reads `render.yaml` automatically:
-   - Name: `instagram-sales-system-v2`
-   - Environment: Node, plan Free
-   - Build: `npm install && npm run build:all` (backend + React dashboard)
-   - Start: `npm start`
-3. Set Environment variables in Render (dashboard → Environment, never in chat):
-   - `NODE_VERSION` = `24`
-   - `LOG_ONLY` = `true`
-   - `PORT` = `3000`
-   - `META_GRAPH_BASE` = `https://graph.instagram.com`
-   - `META_API_VERSION` = `v21.0`
-   - `VERIFY_TOKEN` = your own token (same as in Meta webhook settings)
-   - `APP_SECRET` = Meta App Secret (Settings → Basic)
-   - `IG_APP_SECRET` = Instagram app secret (Instagram → API setup with Instagram login → Business login settings)
-   - `IG_APP_ID` = Instagram App ID (same page)
-   - `IG_ID` = store's Instagram Business ID (`17841…`)
-   - `PAGE_ACCESS_TOKEN` = long-lived Instagram token
-   - `SEED_PASSWORD` = strong panel password (NOT `demo-1234`)
+1. **Build command — CHANGE IT** (Settings → Build & Deploy → Build Command):
+   - Old (v1): `npm install && npm run build`
+   - New (v2): `npm install && npm run build:all`
+   - Without this, the React panel never builds and `/` shows nothing.
+   - Start command stays `npm start`.
+2. **Add the new Environment variables** (dashboard → Environment, never in chat):
+   - `SEED_PASSWORD` = strong panel password (NOT `demo-1234` — that is the
+     default if you leave it empty, and anyone could log in)
    - `SESSION_SECRET` = long random string
-   - `TOKEN_ENC_KEY` = 64 hex chars (e.g. `openssl rand -hex 32`) — generate it once and never change it afterwards: stored Instagram tokens are encrypted with it, and changing it makes them undecryptable (stores would have to reconnect)
-4. Click **Create Web Service**, wait until it says **Live**.
-   Your URL will be `https://instagram-sales-system-v2.onrender.com`
-   (Render free sleeps after inactivity — first load can take ~1 minute).
+   - `TOKEN_ENC_KEY` = 64 hex chars (e.g. `openssl rand -hex 32`) — generate it
+     once and never change it afterwards: stored Instagram tokens are encrypted
+     with it, and changing it makes them undecryptable (stores would have to
+     reconnect)
+   - `IG_APP_ID` = Instagram App ID (Instagram → API setup with Instagram
+     login → Business login settings)
+   - Everything else (`VERIFY_TOKEN`, `APP_SECRET`, `IG_APP_SECRET`, `IG_ID`,
+     `PAGE_ACCESS_TOKEN`, `LOG_ONLY=true`, `NODE_VERSION=24`, `PORT=3000`,
+     `META_GRAPH_BASE`, `META_API_VERSION`) is already set from v1 — check it
+     is still there.
+3. Wait until it says **Live**. The URL stays the same:
+   `https://ai-agent-for-ecom-brands.onrender.com`
+   (Render free sleeps after inactivity — first load can take ~1 minute.)
 
-## 3. Point Meta at the new service
+## 3. Meta — one new redirect URI
 
-In developers.facebook.com → your app → **Instagram → API setup with Instagram login → Configure webhooks** (and/or Webhooks product):
+The webhook is already set up for v1 on the same URL, so no change needed:
 
-- Callback URL: `https://instagram-sales-system-v2.onrender.com/webhook`
+- Callback URL: `https://ai-agent-for-ecom-brands.onrender.com/webhook`
 - Verify token: the same `VERIFY_TOKEN` you set in Render.
-- Subscribe to `messages` and `comments`.
-- Wait for **Verified**.
+- Subscribed to `messages` and `comments`.
 
-For Connect Instagram (OAuth) add the redirect URI in the same Instagram API setup page (Business login settings → valid OAuth redirect URIs):
+For Connect Instagram (OAuth) add the redirect URI in the same Instagram API
+setup page (Business login settings → valid OAuth redirect URIs):
 
-- `https://instagram-sales-system-v2.onrender.com/auth/meta/instagram/callback`
+- `https://ai-agent-for-ecom-brands.onrender.com/auth/meta/instagram/callback`
 
 ## 4. Verify live (in order)
 
 ```bash
-curl https://instagram-sales-system-v2.onrender.com/api/health
+curl https://ai-agent-for-ecom-brands.onrender.com/api/health
 # {"ok":true,"service":"instagram-sales-system-v2","log_only":true,...}
 ```
 
-1. Open `https://instagram-sales-system-v2.onrender.com/` → the panel login page (not JSON).
+1. Open `https://ai-agent-for-ecom-brands.onrender.com/` → the panel login page (not JSON).
 2. Log in with `SEED_PASSWORD`. Home shows the seeded demo numbers: 12 comments → 9 DMs → 5 orders, 3,100 SAR.
 3. `GET /api/stats` without login → `401` (auth works).
 4. From a personal account, DM `test_n8n`: `بكام العباية الكلاسيك؟` → Render Logs show `[inbox]` + `[DRY RUN] Would send...`, and the panel DM count moves 9 → 10.
