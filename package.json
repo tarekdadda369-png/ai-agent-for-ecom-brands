@@ -2,7 +2,8 @@
   "dependencies": {
     "bcryptjs": "^3.0.3",
     "dotenv": "^16.4.5",
-    "express": "^4.21.2"
+    "express": "^4.21.2",
+    "ioredis": "^6.1.1"
   },
   "description": "Instagram Comment → DM → Buy sales system v2 in TypeScript — webhook + SQLite storage, per-store login, Meta OAuth, agent controls, and the React dashboard panel served from the same server. Dry-run by default.",
   "devDependencies": {
@@ -22,8 +23,11 @@
     "build:all": "npm run build && npm --prefix frontend install && npm --prefix frontend run build",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2",
+    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying",
+    "test:buying": "node scripts/test-buying.mjs",
     "test:funnel": "node scripts/test-funnel.mjs",
+    "test:inbox": "node scripts/test-webhook-inbox.mjs",
+    "test:llm": "node scripts/test-llm.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
     "test:v2": "node scripts/test-v2-api.mjs"
   },

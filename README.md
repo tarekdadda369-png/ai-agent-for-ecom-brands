@@ -68,6 +68,7 @@ Copy `.env.example` to `.env`. Never commit a real `.env`.
 | `META_API_VERSION` | `v21.0` (default). |
 | `LOG_ONLY` | `true` = log replies, don't send. Default `true`. |
 | `DB_PATH` | SQLite file, default `data/sales.db`. |
+| `REDIS_URL` | Optional. When set, context memory (in-progress orders, dedup, debounce bursts) lives in Redis instead of SQLite — so it survives a server restart. Recommended host: Upstash free tier. When unset, the SQLite fallback is used and everything still works. Never log or share this URL (it contains credentials). |
 | `SEED_PASSWORD` | First-boot panel password (default `demo-1234`). |
 | `SESSION_SECRET` | Signs session cookies. Set a long random value in production. |
 | `TOKEN_ENC_KEY` | Encrypts stored OAuth tokens (AES-256-GCM). If unset, tokens are stored unencrypted and the server warns loudly. Never change it after a store connects. |
@@ -117,3 +118,60 @@ See [DEPLOY.md](DEPLOY.md) for the exact GitHub push + Render steps. **Do not de
 - **Stats totals are SAR** (`totalValueSar`) — the demo store is SAR. Multi-currency totals need a follow-up.
 - **Delivery/payment in rule-based replies** still come from `src/products.json`; the panel's Store info box feeds the AI prompt. Moving delivery into the DB is a follow-up.
 - **Phone check:** the panel was verified by build + responsive-class audit, not a real phone render. Check it on a real phone before the first client demo, especially the 7-item bottom nav.
+
+## LLM (OpenRouter + Gemini)
+
+> Status: the OpenRouter switch is being built — the contract below is fixed.
+> See [CHECKLIST.md](CHECKLIST.md) for what is already live and what is still TODO.
+
+**Provider.** OpenRouter, OpenAI-compatible `/chat/completions`. No key is
+required: without a key the agent answers with rules only. With a key it also
+answers the questions rules can't.
+
+| Var | What it is |
+|---|---|
+| `LLM_BASE_URL` | `https://openrouter.ai/api/v1` (default). |
+| `LLM_API_KEY` | Your OpenRouter key. Also accepts `OPENROUTER_API_KEY`. `OPENAI_API_KEY` still works as a fallback for direct OpenAI. |
+| `LLM_MODEL` | `qwen/qwen3.8-omni-flash` (default). |
+| `LLM_TRANSCRIBE_MODEL` | `qwen/qwen3.8-omni-flash` (default) — same Omni model, transcribes voice notes. |
+
+Every LLM call uses `temperature: 0.3`, `max_tokens: 300` — short, direct,
+friendly answers, same style every time.
+
+**Cost (what the store owner pays).** Same price on OpenRouter as the
+provider's list price; OpenRouter adds a 5.5% fee on credit top-ups.
+
+| Model | Input / 1M tokens | Output / 1M tokens |
+|---|---|---|
+| `qwen/qwen3.8-omni-flash` (default) | $0.15 | $0.47 |
+| `google/gemini-3.8-flash` (best quality) | $0.75 | $3.75 |
+
+Gemini 2.5 Flash (the old default) is retired by Google — do not use it. The
+direct Gemini replacement, 3.5 Flash, costs $1.50 / $9.00 — 5x more than 2.5
+Flash was. Gemini 3.8 Flash is on promotional pricing until Dec 31, 2026 and
+its price doubles in January 2027, so it is a quality fallback, not the
+budget default.
+
+Estimate: about **$0.00013 per text DM, so $10 ≈ 75,000 DMs**. That is an
+estimate — it depends on message length. In practice it costs less, because
+rules answer most messages for free (below) and the LLM only gets the rest.
+
+**Rules first — free.** Greetings (salam, السلام عليكم, hi, hello, bonjour…)
+and price / size / stock / delivery / order / refund questions are answered by
+rules with **zero LLM calls**. The LLM only handles what rules can't answer.
+
+**Photos (vision).** A customer sends a product photo → the agent answers with
+vision: which product it is, its price, sizes and delivery.
+
+**Voice (transcription first).** A voice note is transcribed to text first
+(with `LLM_TRANSCRIBE_MODEL`), then the text goes through the normal
+rules → LLM pipeline. The model never "understands sounds".
+
+**Guardrails.** The LLM answers only about the store and politely refuses
+unrelated questions. It never invents a price and never promises a refund —
+refunds and complaints go to a human.
+
+**Cost tracking.** `GET /api/stats` returns a top-level `llm` object with
+`rules_answered` vs `llm_answered` counters, plus `llm_calls` and input/output
+token totals. Every LLM call is also logged on the server with the model name
+and token counts, so cost is visible per call, not just in totals.

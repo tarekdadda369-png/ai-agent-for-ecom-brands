@@ -3,7 +3,8 @@
  *
  * Node 24 built-in `node:sqlite` (DatabaseSync) — no native builds.
  * Tables: stores, sessions, oauth_states, conversations, messages,
- * comments, orders, products, store_info, settings, human_queue.
+ * comments, orders, products, store_info, settings, human_queue,
+ * webhook_events (the webhook inbox — see src/index.ts).
  *
  * Swapping later: this module is the only place that touches SQL.
  * To move to Postgres/Supabase, replace the DatabaseSync calls here
@@ -117,8 +118,13 @@ export function initDb(cfg: DbConfig = {}): void {
       id TEXT PRIMARY KEY, store_id TEXT NOT NULL, customer TEXT, sender TEXT,
       product_id TEXT, product_name TEXT, size TEXT, city TEXT, name TEXT,
       phone TEXT, price REAL NOT NULL DEFAULT 0, currency TEXT NOT NULL DEFAULT 'SAR',
-      status TEXT NOT NULL DEFAULT 'new', created_at TEXT NOT NULL
+      status TEXT NOT NULL DEFAULT 'new', payment TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS context_kv (
+      key TEXT PRIMARY KEY, value TEXT NOT NULL,
+      expires_at TEXT, updated_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_context_kv_expires ON context_kv(expires_at);
     CREATE TABLE IF NOT EXISTS products (
       id TEXT PRIMARY KEY, store_id TEXT NOT NULL, name TEXT NOT NULL,
       name_en TEXT, name_ar TEXT, name_fr TEXT, price REAL NOT NULL,
@@ -135,12 +141,26 @@ export function initDb(cfg: DbConfig = {}): void {
       sender TEXT, username TEXT, text TEXT, reason TEXT,
       status TEXT NOT NULL DEFAULT 'open', created_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS webhook_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT, raw_json TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'received', attempts INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_webhook_events_status ON webhook_events(status, created_at);
   `);
   // Lightweight migration: DBs created before token auto-refresh have no
   // token_refreshed_at column. ADD COLUMN is idempotent via the check.
   const cols = db.prepare('PRAGMA table_info(stores)').all() as { name: string }[];
   if (!cols.some((c) => c.name === 'token_refreshed_at')) {
     db.exec('ALTER TABLE stores ADD COLUMN token_refreshed_at TEXT');
+  }
+  // Webhook inbox migration: DBs created before the inbox have no
+  // webhook_events table — CREATE TABLE IF NOT EXISTS above creates it
+  // on next boot, so no data is lost and no ALTER is needed.
+  // Orders: payment method (COD, Mada, Visa, ...) — empty = not given.
+  const orderCols = getDb().prepare('PRAGMA table_info(orders)').all() as { name: string }[];
+  if (!orderCols.some((c) => c.name === 'payment')) {
+    getDb().exec("ALTER TABLE orders ADD COLUMN payment TEXT NOT NULL DEFAULT ''");
   }
   seedIfEmpty(cfg);
 }
@@ -408,6 +428,18 @@ export function getMessages(conversationId: string): MessageRow[] {
   ).all(conversationId) as MessageRow[];
 }
 
+/** Rewrite a stored message's text (used for photos: the inbound is first
+ *  stored as "[photo]", then updated with what the vision model saw).
+ *  Updates the row only — never a second row for the same mid. */
+export function updateMessageText(id: number, text: string): void {
+  const d = getDb();
+  d.prepare('UPDATE messages SET text = ? WHERE id = ?').run(text, id);
+  const row = d.prepare('SELECT conversation_id FROM messages WHERE id = ?').get(id) as { conversation_id: string } | undefined;
+  if (row) {
+    d.prepare('UPDATE conversations SET last_message = ? WHERE id = ? AND last_message_at = (SELECT sent_at FROM messages WHERE id = ?)').run(text, row.conversation_id, id);
+  }
+}
+
 export function getLastInbound(conversationId: string): MessageRow | null {
   return (getDb().prepare(
     "SELECT * FROM messages WHERE conversation_id = ? AND direction = 'inbound' ORDER BY created_at DESC, id DESC LIMIT 1",
@@ -478,25 +510,115 @@ export type OrderRow = {
   id: string; store_id: string; customer: string | null; sender: string | null;
   product_id: string | null; product_name: string | null; size: string | null;
   city: string | null; name: string | null; phone: string | null;
-  price: number; currency: string; status: string; created_at: string;
+  price: number; currency: string; status: string; payment: string; created_at: string;
 };
 
 export function insertOrder(o: {
   id?: string; customer?: string; sender?: string; productId?: string; productName?: string;
   size?: string; city?: string; name?: string; phone?: string; price: number;
-  currency?: string; status?: string; createdAt?: string;
+  currency?: string; status?: string; payment?: string; createdAt?: string;
 }): OrderRow {
   const id = o.id ?? uid('ord');
   getDb().prepare(
-    'INSERT OR IGNORE INTO orders(id, store_id, customer, sender, product_id, product_name, size, city, name, phone, price, currency, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT OR IGNORE INTO orders(id, store_id, customer, sender, product_id, product_name, size, city, name, phone, price, currency, status, payment, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
   ).run(id, 'store-1', o.customer ?? '', o.sender ?? '', o.productId ?? '', o.productName ?? '',
     o.size ?? '', o.city ?? '', o.name ?? '', o.phone ?? '', o.price, o.currency ?? 'SAR',
-    o.status ?? 'new', o.createdAt ?? nowIso());
+    o.status ?? 'new', o.payment ?? '', o.createdAt ?? nowIso());
   return getDb().prepare('SELECT * FROM orders WHERE id = ?').get(id) as OrderRow;
+}
+
+export function getOrderById(id: string): OrderRow | null {
+  return (getDb().prepare('SELECT * FROM orders WHERE id = ?').get(id) as OrderRow | undefined) ?? null;
 }
 
 export function listOrders(): OrderRow[] {
   return getDb().prepare('SELECT * FROM orders ORDER BY created_at DESC').all() as OrderRow[];
+}
+
+/** Latest order for a sender (any status), or null. */
+export function getLatestOrderBySender(sender: string): OrderRow | null {
+  return (getDb().prepare('SELECT * FROM orders WHERE sender = ? ORDER BY id DESC LIMIT 1').get(sender) as OrderRow | undefined) ?? null;
+}
+
+/** Latest order a customer can still change/cancel: new or needs_review. */
+export function getLatestOpenOrderBySender(sender: string): OrderRow | null {
+  return (getDb().prepare("SELECT * FROM orders WHERE sender = ? AND status IN ('new', 'needs_review') ORDER BY id DESC LIMIT 1").get(sender) as OrderRow | undefined) ?? null;
+}
+
+export function listOrdersBySender(sender: string): OrderRow[] {
+  return getDb().prepare('SELECT * FROM orders WHERE sender = ? ORDER BY id DESC').all(sender) as OrderRow[];
+}
+
+export function listOrdersByPhone(phone: string): OrderRow[] {
+  return getDb().prepare('SELECT * FROM orders WHERE phone = ? ORDER BY id DESC').all(phone) as OrderRow[];
+}
+
+export function updateOrderStatus(id: string, status: string): OrderRow | null {
+  getDb().prepare('UPDATE orders SET status = ? WHERE id = ?').run(status, id);
+  return getOrderById(id);
+}
+
+const ORDER_FIELD_COLUMNS: Record<string, string> = {
+  size: 'size', city: 'city', phone: 'phone', productId: 'product_id',
+  productName: 'product_name', price: 'price', payment: 'payment', customer: 'customer',
+  name: 'name',
+};
+
+/** Update order fields (whitelisted columns only — never from customer text). */
+export function updateOrderFields(id: string, fields: Partial<{
+  size: string; city: string; phone: string; productId: string;
+  productName: string; price: number; payment: string; customer: string; name: string;
+}>): OrderRow | null {
+  const sets: string[] = [];
+  const vals: any[] = [];
+  for (const [key, col] of Object.entries(ORDER_FIELD_COLUMNS)) {
+    const v = (fields as Record<string, unknown>)[key];
+    if (v === undefined) continue;
+    sets.push(`${col} = ?`);
+    vals.push(v);
+  }
+  if (sets.length === 0) return getOrderById(id);
+  vals.push(id);
+  getDb().prepare(`UPDATE orders SET ${sets.join(', ')} WHERE id = ?`).run(...vals);
+  return getOrderById(id);
+}
+
+// ---------------------------------------------------------------------------
+// context_kv — the SQLite backend for src/context-store.ts (order drafts,
+// dedup mids, cooldown markers, pending bursts). Expired rows are ignored
+// on read and pruned lazily.
+// ---------------------------------------------------------------------------
+export function kvGet(key: string): string | null {
+  const row = getDb().prepare('SELECT value, expires_at FROM context_kv WHERE key = ?').get(key) as { value: string; expires_at: string | null } | undefined;
+  if (!row) return null;
+  if (row.expires_at && new Date(row.expires_at).getTime() <= Date.now()) {
+    kvDelete(key);
+    return null;
+  }
+  return row.value;
+}
+
+export function kvSet(key: string, value: string, ttlMs?: number): void {
+  const now = new Date().toISOString();
+  const expiresAt = ttlMs ? new Date(Date.now() + ttlMs).toISOString() : null;
+  getDb().prepare(
+    'INSERT INTO context_kv(key, value, expires_at, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, expires_at = excluded.expires_at, updated_at = excluded.updated_at',
+  ).run(key, value, expiresAt, now);
+}
+
+export function kvDelete(key: string): void {
+  getDb().prepare('DELETE FROM context_kv WHERE key = ?').run(key);
+}
+
+export function kvKeys(prefix: string): string[] {
+  const rows = getDb().prepare(
+    'SELECT key FROM context_kv WHERE key LIKE ? AND (expires_at IS NULL OR expires_at > ?) ORDER BY key',
+  ).all(`${prefix}%`, new Date().toISOString()) as { key: string }[];
+  return rows.map((r) => r.key);
+}
+
+export function kvDeleteExpired(): void {
+  getDb().prepare('DELETE FROM context_kv WHERE expires_at IS NOT NULL AND expires_at <= ?').run(new Date().toISOString());
 }
 
 export type ProductRow = {
@@ -564,4 +686,37 @@ export function insertHuman(item: {
 
 export function getHumanQueueForSender(sender: string): { id: string; type: string; username: string; text: string; reason: string; status: string; created_at: string }[] {
   return getDb().prepare('SELECT * FROM human_queue WHERE sender = ? ORDER BY created_at DESC').all(sender) as any[];
+}
+
+// ---------------------------------------------------------------------------
+// Webhook inbox — the ack-then-crash hole, closed.
+// Meta gets its 200 only AFTER the raw event is saved here. If the server
+// crashes between the ack and the processing, the event is still in this
+// table (status received/processing) and the startup recovery job
+// re-processes it. Statuses: received -> processing -> done, or -> failed
+// after WEBHOOK_MAX_ATTEMPTS tries (see src/index.ts).
+// ---------------------------------------------------------------------------
+export type WebhookEventStatus = 'received' | 'processing' | 'done' | 'failed';
+export type WebhookEventRow = {
+  id: number; raw_json: string; status: WebhookEventStatus; attempts: number; created_at: string;
+};
+
+/** Save a raw webhook body (already stringified) BEFORE acking Meta. */
+export function insertWebhookEvent(rawJson: string): number {
+  const res = getDb().prepare(
+    "INSERT INTO webhook_events(raw_json, status, attempts, created_at) VALUES (?, 'received', 0, ?)",
+  ).run(rawJson, nowIso());
+  return Number(res.lastInsertRowid);
+}
+
+/** Events that still need (re-)processing: crashed mid-flight or retrying. */
+export function listPendingWebhookEvents(): WebhookEventRow[] {
+  return getDb().prepare(
+    "SELECT * FROM webhook_events WHERE status IN ('received', 'processing') ORDER BY created_at ASC, id ASC",
+  ).all() as WebhookEventRow[];
+}
+
+export function markWebhookEvent(id: number, status: WebhookEventStatus, attempts: number): void {
+  getDb().prepare('UPDATE webhook_events SET status = ?, attempts = ? WHERE id = ?')
+    .run(status, attempts, id);
 }

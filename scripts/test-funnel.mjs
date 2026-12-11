@@ -150,14 +150,16 @@ try {
 
   // 7. Refund DM -> human handoff, no auto-promise.
   r = await postWebhook(msg('mid-f3', 'cust-f3', 'I want a refund, the item arrived damaged'));
-  await sleep(600);
+  await sleep(1500); // debounced auto-reply (~500ms hold) must have fired
   s = await getStats();
   check('7a. refund DM -> 200', r.status === 200);
   check('7b. open human queue 1 -> 2', s.stats.openHuman === 2);
   check('7c. human handoff in logs', logs.includes('flagged this for our team') || logs.includes('فريقنا'));
 
   // 8. Panel renders the live numbers.
-  const panel = await fetch(`${BASE}/panel`);
+  // /panel is behind login since the LLM upgrade (gap review G18) —
+  // the suite already logged in above, so reuse that session cookie.
+  const panel = await fetch(`${BASE}/panel`, { headers: { Cookie: cookie } });
   const html = await panel.text();
   check('8a. GET /panel -> 200', panel.status === 200);
   check('8b. panel shows funnel', html.includes('Funnel') && html.includes('Comments handled'));

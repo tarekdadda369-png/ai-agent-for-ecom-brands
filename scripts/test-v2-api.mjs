@@ -312,8 +312,12 @@ try {
   // --- Webhook verification + legacy panel still work.
   const v = await fetch(`${BASE}/webhook?hub.mode=subscribe&hub.verify_token=${VERIFY_TOKEN}&hub.challenge=CHALLENGE123`);
   check('48. GET webhook verification still returns challenge', v.status === 200 && (await v.text()) === 'CHALLENGE123');
-  const panel = await fetch(`${BASE}/panel`);
-  check('49. GET /panel still renders (legacy, public)', panel.status === 200 && (await panel.text()).includes('Funnel'));
+  // /panel is behind login since the LLM upgrade (gap review G18): it
+  // shows orders + customer names/phones, so it must not be public.
+  const panelAnon = await fetch(`${BASE}/panel`);
+  check('49a. GET /panel without login -> 401', panelAnon.status === 401);
+  const panel = await fetch(`${BASE}/panel`, { headers: { Cookie: cookie } });
+  check('49b. GET /panel with login still renders (legacy)', panel.status === 200 && (await panel.text()).includes('Funnel'));
   check('50. dry-run: no real Meta send attempted', !logs.includes('graph.instagram.com/v21.0') || logs.includes('[DRY RUN]') || logs.includes('127.0.0.1'));
 
   // --- Panel edits change what the agent answers (DB is the reply source).

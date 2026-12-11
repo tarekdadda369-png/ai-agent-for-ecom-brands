@@ -37,6 +37,9 @@ Do these two things in the Render dashboard for that service:
      reconnect)
    - `IG_APP_ID` = Instagram App ID (Instagram → API setup with Instagram
      login → Business login settings)
+   - `OPENROUTER_API_KEY` (or `LLM_API_KEY`) = OpenRouter key for the LLM smart replies, photo answers and voice transcription — optional: rules answer without any key, LLM features need the key
+   - `LLM_MODEL` = model id, default `qwen/qwen3.8-omni-flash` — optional; change it in Render → Environment any time to switch models (e.g. `google/gemini-3.8-flash` for best quality), no code change needed
+   - `REDIS_URL` = optional; when set, context memory (in-progress orders, dedup, debounce bursts) lives in Redis instead of SQLite so it survives a restart. Recommended: Upstash free tier — create a free Redis database there and paste its URL here. When unset, the SQLite fallback is used and everything still works. Never share this URL in chat (it contains credentials).
    - Everything else (`VERIFY_TOKEN`, `APP_SECRET`, `IG_APP_SECRET`, `IG_ID`,
      `PAGE_ACCESS_TOKEN`, `LOG_ONLY=true`, `NODE_VERSION=24`, `PORT=3000`,
      `META_GRAPH_BASE`, `META_API_VERSION`) is already set from v1 — check it

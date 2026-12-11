@@ -20,7 +20,7 @@ import { fileURLToPath } from 'node:url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export type OrderStatus = 'new' | 'confirmed' | 'needs_human' | 'cancelled';
+export type OrderStatus = 'new' | 'confirmed' | 'needs_human' | 'needs_review' | 'shipped' | 'delivered' | 'refused' | 'abandoned' | 'cancelled';
 export type Order = {
   id: string;
   customer: string;
@@ -33,6 +33,7 @@ export type Order = {
   phone: string;
   priceSar: number;
   status: OrderStatus;
+  payment?: string;
   createdAt: string;
 };
 export type CommentRecord = {
@@ -190,6 +191,28 @@ export function recordOrder(order: Omit<Order, 'id' | 'createdAt'>): Order {
   recordActivity('order', `Order ${full.id} — ${full.productName} (${full.size}) — ${full.priceSar} SAR — ${full.name}, ${full.city}`);
   saveStore();
   return full;
+}
+
+/** Change an order's status in the JSON log. Returns false if unknown. */
+export function updateOrderStatus(id: string, status: OrderStatus): boolean {
+  const s = loadStore();
+  const order = s.orders.find((o) => o.id === id);
+  if (!order) return false;
+  order.status = status;
+  recordActivity('order', `Order ${id} status → ${status}`);
+  saveStore();
+  return true;
+}
+
+/** Change order fields (size/city/phone/product/payment) in the JSON log. */
+export function updateOrderFields(id: string, fields: Partial<Pick<Order, 'size' | 'city' | 'phone' | 'productId' | 'productName' | 'priceSar' | 'payment' | 'customer' | 'name'>>): boolean {
+  const s = loadStore();
+  const order = s.orders.find((o) => o.id === id);
+  if (!order) return false;
+  Object.assign(order, fields);
+  recordActivity('order', `Order ${id} updated (${Object.keys(fields).join(', ')})`);
+  saveStore();
+  return true;
 }
 
 export function recordHuman(item: Omit<HumanItem, 'id' | 'createdAt' | 'status'>): HumanItem {
