@@ -2848,12 +2848,18 @@ app.get('/auth/meta/:platform/start', (req: AuthedRequest, res: Response) => {
   }
   const redirectUri = `${req.protocol}://${req.get('host')}/auth/meta/instagram/callback`;
   const state = createOAuthState(req.store?.id ?? 'store-1');
-  const url = new URL('https://www.facebook.com/v21.0/dialog/oauth');
+  // Business Login for Instagram: the login page lives at instagram.com,
+  // NOT facebook.com/dialog/oauth. The Facebook dialog takes the Meta App ID
+  // as client_id, so sending it the Instagram App ID fails with
+  // "invalid app id". instagram.com/oauth/authorize takes the Instagram
+  // App ID — and enable_fb_login=0 forces a pure Instagram login.
+  const url = new URL('https://www.instagram.com/oauth/authorize');
   url.searchParams.set('client_id', IG_APP_ID);
   url.searchParams.set('redirect_uri', redirectUri);
   url.searchParams.set('scope', [...scopes].join(','));
   url.searchParams.set('response_type', 'code');
   url.searchParams.set('state', state);
+  url.searchParams.set('enable_fb_login', '0');
   if (String(req.query.format ?? '') === 'json') {
     res.json({ authorizationUrl: url.toString() });
     return;

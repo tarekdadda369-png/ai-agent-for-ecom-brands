@@ -372,7 +372,12 @@ export function ConnectionsPage({ snapshot, snapshotError, onRetry }: { snapshot
               {conn.platform === 'instagram' && (
                 <span className="mt-2.5 flex flex-wrap items-center justify-center gap-2">
                   <GlowButton variant="amber" icon={<RefreshCw className="h-3.5 w-3.5" />} onClick={() => handleConnect(conn.platform)}>
-                    {t('Reconnecter')}
+                    {/* "Reconnect" only when an Instagram account was actually
+                        linked before (the OAuth callback saved its @username).
+                        Before that, the button must say "Connect" — the card
+                        exists because this is a single-store panel, not
+                        because an account is connected. */}
+                    {t(conn.metadata?.username ? 'Reconnecter' : 'Connecter')}
                   </GlowButton>
                 </span>
               )}

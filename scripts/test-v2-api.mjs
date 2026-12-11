@@ -292,7 +292,7 @@ try {
 
   // --- OAuth start.
   r = await api('/auth/meta/instagram/start?capabilities=messages,comments&format=json');
-  check('44. OAuth start returns authorizationUrl with app id + scopes', r.status === 200 && typeof r.json?.authorizationUrl === 'string' && r.json.authorizationUrl.includes('dialog/oauth') && r.json.authorizationUrl.includes('client_id=test-app-id') && r.json.authorizationUrl.includes('instagram_business_manage_messages'));
+  check('44. OAuth start returns authorizationUrl with app id + scopes', r.status === 200 && typeof r.json?.authorizationUrl === 'string' && r.json.authorizationUrl.includes('instagram.com/oauth/authorize') && r.json.authorizationUrl.includes('client_id=test-app-id') && r.json.authorizationUrl.includes('instagram_business_manage_messages') && r.json.authorizationUrl.includes('enable_fb_login=0'));
   r = await api('/auth/meta/whatsapp/start?format=json');
   check('45. OAuth start for unsupported platform -> 400', r.status === 400);
 
