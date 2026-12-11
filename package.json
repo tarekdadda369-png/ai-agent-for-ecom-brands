@@ -13,7 +13,7 @@
     "typescript": "^5.7.2"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=24 <25"
   },
   "license": "MIT",
   "main": "dist/index.js",
@@ -23,8 +23,9 @@
     "build:all": "npm run build && npm --prefix frontend install && npm --prefix frontend run build",
     "dev": "tsx src/index.ts",
     "start": "node dist/index.js",
-    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying",
+    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying && npm run test:democlear",
     "test:buying": "node scripts/test-buying.mjs",
+    "test:democlear": "node scripts/test-demo-clear.mjs",
     "test:funnel": "node scripts/test-funnel.mjs",
     "test:inbox": "node scripts/test-webhook-inbox.mjs",
     "test:llm": "node scripts/test-llm.mjs",

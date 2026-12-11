@@ -346,6 +346,27 @@ export function saveConnection(opts: {
     opts.tokenExpiresAt ?? null, opts.tokenRefreshedAt ?? null, opts.ready ? 1 : 0, opts.note ?? null, 'store-1');
 }
 
+/**
+ * clearDemoSeed() — remove the first-boot demo seed so a real connected
+ * account never sees fake numbers, fake orders or fake prices.
+ * Only touches rows the seeder created (seed-prefixed ids, the 6 demo
+ * catalog products, the demo store-info text). Real rows are never
+ * matched, so it is safe to call on every successful OAuth connect.
+ */
+export function clearDemoSeed(): Record<string, number> {
+  const db = getDb();
+  const del = (sql: string) => (db.prepare(sql).run().changes ?? 0) as number;
+  return {
+    messages: del(`DELETE FROM messages WHERE conversation_id LIKE 'cust-seed-%'`),
+    conversations: del(`DELETE FROM conversations WHERE id LIKE 'cust-seed-%'`),
+    comments: del(`DELETE FROM comments WHERE id LIKE 'c-seed-%'`),
+    orders: del(`DELETE FROM orders WHERE id LIKE 'ord-seed-%'`),
+    humanQueue: del(`DELETE FROM human_queue WHERE id LIKE 'hq-seed-%'`),
+    products: del(`DELETE FROM products WHERE id IN ('abaya-classic-black','abaya-embroidery','abaya-open-front','caftan-classique-noir','caftan-brode','caftan-moderne')`),
+    storeInfo: del(`DELETE FROM store_info WHERE id = 'default'`),
+  };
+}
+
 /** Mark a connection ready / not-ready without touching the token. */
 export function updateConnectionStatus(opts: { ready: boolean; note?: string | null }): void {
   getDb().prepare(

@@ -188,6 +188,7 @@ try {
   r = await api('/api/connections');
   const conn = r.json?.connections?.[0];
   check('13. GET /api/connections -> 1 Instagram connection, ready, both capabilities', r.status === 200 && r.json?.connections?.length === 1 && conn?.platform === 'instagram' && conn?.ready === true && conn?.readinessNote === null && conn?.capabilities?.length === 2);
+  check('13b. Connection identity shows reality: no OAuth yet -> name is the store name, username is null (never the seeded test_n8n login name)', conn?.externalAccountName === 'Abaya Store — Demo' && conn?.metadata?.username === null);
   r = await api('/api/comments');
   check('14. GET /api/comments -> 12 seeded, real ai_replied statuses', r.status === 200 && r.json?.comments?.length === 12 && r.json.comments.every((c) => c.status === 'ai_replied') && r.json.comments[0].buyingIntent === true);
 

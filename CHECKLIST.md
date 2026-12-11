@@ -193,7 +193,7 @@ unless stated otherwise. Fail-safe rule throughout: when the system does
 not know, the chat goes to the human queue — a silently dropped message
 is a TODO, not a DONE.
 
-**Counts: 25 rows — 19 DONE / 5 PARTIAL / 1 TODO.** The single TODO (G20)
+**Counts: 27 rows — 21 DONE / 5 PARTIAL / 1 TODO.** The single TODO (G20)
 is "must-have before first client" and has no small patch (Postgres swap).
 
 | # | Item | Status | Evidence / what is missing |
@@ -223,6 +223,8 @@ is "must-have before first client" and has no small patch (Postgres swap).
 | G18 | Panel login abuse | DONE | Login brute-force guard: 5 failed logins from one IP block it for 15 minutes (429 `too_many_attempts`); successful login clears the count. Legacy `GET /panel` is now behind login (`requireAuth`, 401 when logged out) — test-funnel and test-v2-api were updated to log in first. Remaining note: session cookie has no `Secure` flag (`setSessionCookie`); seed password still defaults to `demo-1234` — change it in production (documented in DEPLOY.md). |
 | G19 | Webhook signature failures | PARTIAL | Verification itself DONE: HMAC-SHA256 over the raw body, tries both `APP_SECRET` and `IG_APP_SECRET`, `timingSafeEqual`, bad signature → 403 + warn log. Gap: FAILS OPEN — when no secret is set it returns `true` ("demo only"), so a production server with missing env vars accepts forged webhooks. |
 | G20 | Database reset on redeploy | TODO — must-have before first client | Risk: a Render redeploy / free-disk reset wipes every conversation, order and human-queue row with no backup. SQLite file `data/sales.db` (`src/db.ts` `dbPath()`); `render.yaml` itself notes "Render free disks are ephemeral; move to Postgres/Supabase for paying clients". Same risk covers the JSON log `data/store.json` (same disk). BIG — no small patch: needs the Postgres/Supabase swap (`src/db.ts` is the single SQL seam). Fine for the demo/first pilot only. |
+| G21 | Panel showed the seed login name test_n8n as the connected account | DONE | Found live 2026-12-11: `connectionView` read `stores.username` (seeded as 'test_n8n') instead of `ig_username`, which the OAuth callback saves. The card showed @test_n8n no matter which account connected, and the Connect/Reconnect label (keyed off the same field) could never flip. Fixed: identity now comes from `ig_username` (test-v2-api check 13b pins it). |
+| G22 | Demo seed masqueraded as real data after a real account connected | DONE | Found live 2026-12-11: after OAuth, the panel still showed the demo store name, demo numbers (12→9→5) and demo products with demo prices. Fixed: on OAuth success the callback runs `clearDemoSeed()` (removes seed rows only — `c-seed-*`, `cust-seed-*`, `ord-seed-*`, `hq-seed-*`, the 6 demo products, demo store info; real rows never matched) and renames the store to the connected @username when it is still the demo name. Tested by `scripts/test-demo-clear.mjs` (seed cleared exactly, real order survived, second clear is a no-op). |
 
 ## How to use this file
 

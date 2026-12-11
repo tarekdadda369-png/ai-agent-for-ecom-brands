@@ -38,7 +38,7 @@ import express, { type NextFunction, type Request, type Response } from 'express
 import { getStats, loadStore, recordActivity, recordComment, recordDm, recordHuman, recordOrder, updateOrderFields as updateOrderFieldsJson, updateOrderStatus as updateOrderStatusJson, type OrderStatus } from './store.js';
 import { renderPanel } from './panel.js';
 import {
-  addCommentReply, addMessage, consumeOAuthState, createOAuthState, createSession, deleteSession,
+  addCommentReply, addMessage, clearDemoSeed, consumeOAuthState, createOAuthState, createSession, deleteSession,
   ensureConversation, getComment, getConversation, getDb, getHumanQueueForSender, getLastInbound,
   getLastOutboundAt, getLatestOpenOrderBySender, getLatestOrderBySender, getMessages, getSetting, getStore, getStoreInfo, initDb, insertHuman, insertOrder,
   insertWebhookEvent, kvDeleteExpired, listComments, listConversations, listOrders, listOrdersByPhone, listOrdersBySender, listPendingWebhookEvents,
@@ -2281,11 +2281,16 @@ function connectionView() {
   else if (expired) readinessNote = 'Token expired — reconnect Instagram.';
   else if (!ready) readinessNote = 'Token stored unencrypted — set TOKEN_ENC_KEY and reconnect Instagram.';
   const lastOutbound = getDb().prepare("SELECT MAX(sent_at) AS t FROM messages WHERE direction = 'outbound'").get() as any;
+  // Identity rule: the card shows the CONNECTED Instagram account, never
+  // the seed. stores.username is the panel login name seeded as 'test_n8n'
+  // — that is NOT the connected account. The OAuth callback saves the real
+  // handle in ig_username; that is what the panel must show.
+  const connectedHandle = store.ig_username ? `@${store.ig_username}` : null;
   return {
     id: CONNECTION_ID,
     platform: 'instagram' as const,
     externalAccountId: store.ig_id ?? IG_ID ?? '',
-    externalAccountName: store.name,
+    externalAccountName: connectedHandle ?? store.name,
     status: !hasToken ? ('pending' as const) : expired ? ('error' as const) : ('active' as const),
     ready,
     readinessNote,
@@ -2294,7 +2299,7 @@ function connectionView() {
     connectedAt: store.created_at,
     lastSuccessAt: lastOutbound?.t ?? null,
     lastErrorAt: null,
-    metadata: { username: store.username ? `@${store.username}` : null, ig_id: store.ig_id ?? IG_ID ?? null },
+    metadata: { username: connectedHandle, ig_id: store.ig_id ?? IG_ID ?? null },
     capabilities: [
       { capability: 'messages' as const, enabled: messagesEnabled, permissionStatus: hasToken ? ('available' as const) : ('pending_review' as const), available: messagesEnabled },
       { capability: 'comments' as const, enabled: commentsEnabled, permissionStatus: hasToken ? ('available' as const) : ('pending_review' as const), available: commentsEnabled },
@@ -2921,6 +2926,16 @@ app.get('/auth/meta/instagram/callback', async (req: Request, res: Response) => 
       tokenExpiresAt: expiresAt, tokenRefreshedAt: new Date().toISOString(), ready: !!enc,
       note: enc ? null : 'Token stored unencrypted — set TOKEN_ENC_KEY and reconnect Instagram.',
     });
+    // First real connection: the demo seed must not masquerade as this
+    // store's reality — fake orders, fake numbers and fake prices go away.
+    // clearDemoSeed only removes seed rows; real rows are never touched.
+    const cleared = clearDemoSeed();
+    const clearedTotal = Object.values(cleared).reduce((a, b) => a + b, 0);
+    if (clearedTotal > 0) console.log(`[oauth] Cleared demo seed: ${JSON.stringify(cleared)}`);
+    // The panel shows the connected account, not the demo store name.
+    if (me.username && getStore().name === 'Abaya Store — Demo') {
+      getDb().prepare('UPDATE stores SET name = ? WHERE id = ?').run(`@${me.username}`, 'store-1');
+    }
     // 5. Subscribe the account to webhooks (messages + comments).
     try {
       const subRes = await fetch(`${META_GRAPH_BASE}/${META_API_VERSION}/${me.id}/subscribed_apps`, {
