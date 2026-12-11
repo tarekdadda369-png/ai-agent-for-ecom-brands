@@ -80,7 +80,7 @@ const LLM_TRANSCRIBE_MODEL = process.env.LLM_TRANSCRIBE_MODEL ?? 'qwen/qwen3.8-o
 const SESSION_SECRET = process.env.SESSION_SECRET ?? '';
 const FRONTEND_URL = process.env.FRONTEND_URL ?? '';
 
-if (LOG_ONLY) console.log('[config] LOG_ONLY=true — replies will be logged, NOT sent to Meta.');
+if (LOG_ONLY) console.log('[config] LOG_ONLY=true — test mode starts ON; turn it off in the panel to send.');
 for (const [name, value] of [
   ['APP_SECRET', APP_SECRET],
   ['IG_APP_SECRET', IG_APP_SECRET],
@@ -118,10 +118,16 @@ const ABANDONED_IDLE_MS = Number(process.env.ABANDONED_IDLE_MS ?? 30 * 60 * 1000
 const MAX_INVALID_NAME = 3;
 const MAX_INVALID_PHONE = 3;
 
-/** Effective dry-run: env LOG_ONLY OR the persisted test-mode switch.
- *  testMode=false alone does NOT send while LOG_ONLY env is still true. */
+/**
+ * Effective dry-run: the dashboard test-mode switch is the control.
+ * LOG_ONLY env only sets the safe default on first boot (a fresh DB seeds
+ * test mode ON); after that the switch in the panel owns sending, so
+ * turning test mode OFF in the dashboard really sends. Before this fix
+ * LOG_ONLY permanently overrode the switch, so the switch moved but
+ * nothing was ever sent while LOG_ONLY=true in Render — it looked broken.
+ */
 function isDryRun(): boolean {
-  return LOG_ONLY || getSetting('test_mode', '1') === '1';
+  return getSetting('test_mode', LOG_ONLY ? '1' : '0') === '1';
 }
 function agentStopped(): boolean {
   return getSetting('agent_stopped', '0') === '1';
@@ -2812,7 +2818,7 @@ app.put('/api/agent/test-mode', (req: Request, res: Response) => {
     return;
   }
   setSetting('test_mode', testMode ? '1' : '0');
-  console.log(`[agent] testMode set to ${testMode} (LOG_ONLY env is ${LOG_ONLY}; effective dry-run is ${isDryRun()}).`);
+  console.log(`[agent] testMode set to ${testMode} (effective dry-run is ${isDryRun()}).`);
   res.json({ testMode, logOnlyEnv: LOG_ONLY, dryRun: isDryRun() });
 });
 

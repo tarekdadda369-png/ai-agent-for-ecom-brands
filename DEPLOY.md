@@ -40,8 +40,13 @@ Do these two things in the Render dashboard for that service:
    - `OPENROUTER_API_KEY` (or `LLM_API_KEY`) = OpenRouter key for the LLM smart replies, photo answers and voice transcription — optional: rules answer without any key, LLM features need the key
    - `LLM_MODEL` = model id, default `qwen/qwen3.8-omni-flash` — optional; change it in Render → Environment any time to switch models (e.g. `google/gemini-3.8-flash` for best quality), no code change needed
    - `REDIS_URL` = optional; when set, context memory (in-progress orders, dedup, debounce bursts) lives in Redis instead of SQLite so it survives a restart. Recommended: Upstash free tier — create a free Redis database there and paste its URL here. When unset, the SQLite fallback is used and everything still works. Never share this URL in chat (it contains credentials).
+   - `NODE_VERSION` = `24` — v2 needs Node 24 (`node:sqlite` does not exist
+     on Node 20/21). This was NOT set by v1, so add it in Render →
+     Environment; do not assume it is already there. The repo also pins it
+     now (`engines` in `package.json` + `.node-version`), so a fresh deploy
+     cannot silently fall back to Node 20 again.
    - Everything else (`VERIFY_TOKEN`, `APP_SECRET`, `IG_APP_SECRET`, `IG_ID`,
-     `PAGE_ACCESS_TOKEN`, `LOG_ONLY=true`, `NODE_VERSION=24`, `PORT=3000`,
+     `PAGE_ACCESS_TOKEN`, `LOG_ONLY=true`, `PORT=3000`,
      `META_GRAPH_BASE`, `META_API_VERSION`) is already set from v1 — check it
      is still there.
 3. Wait until it says **Live**. The URL stays the same:
@@ -76,7 +81,7 @@ curl https://ai-agent-for-ecom-brands.onrender.com/api/health
 6. In the panel, change a product price → send another test DM asking the price → the reply quotes the NEW price (this proves panel ↔ agent wiring).
 7. Test Connect Instagram in the panel (OAuth) — first real run; check the connection shows ready.
 
-Only when all of the above pass, flip test mode off in the panel (or set `LOG_ONLY=false` in Render) for a real live reply test on `test_n8n`.
+Only when all of the above pass, flip test mode off in the panel for a real live reply test on `test_n8n` — the panel switch is the control now; `LOG_ONLY` in Render only sets the safe default on first boot.
 
 ## 5. After go-live
 

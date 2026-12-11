@@ -287,7 +287,7 @@ try {
   r = await api('/api/agent/test-mode');
   check('41. GET /api/agent/test-mode -> true by default', r.status === 200 && r.json?.testMode === true);
   r = await api('/api/agent/test-mode', { method: 'PUT', body: JSON.stringify({ testMode: false }) });
-  check('42. PUT test-mode false persists (dryRun still true via LOG_ONLY env)', r.status === 200 && r.json?.testMode === false && r.json?.dryRun === true);
+  check('42. PUT test-mode false turns sending ON (dashboard owns it; LOG_ONLY env is only the first-boot default)', r.status === 200 && r.json?.testMode === false && r.json?.dryRun === false);
   r = await api('/api/agent/test-mode', { method: 'PUT', body: JSON.stringify({ testMode: true }) });
   check('43. PUT test-mode true restores', r.status === 200 && r.json?.testMode === true);
 

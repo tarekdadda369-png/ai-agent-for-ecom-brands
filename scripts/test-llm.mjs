@@ -739,10 +739,10 @@ try {
   r = await api3('/api/auth/login', { method: 'POST', body: JSON.stringify({ password: PASSWORD }) });
   if (r.setCookie) cookie3 = r.setCookie.split(';')[0];
   const loginOk3 = r.status === 200 && !!cookie3;
-  // LOG_ONLY=false alone does NOT enable sends: the persisted test-mode
-  // switch ALSO gates them (effective dry-run = LOG_ONLY env OR test
-  // mode, and a fresh DB seeds test mode ON). Turn it off so this
-  // instance really attempts the Meta send (stubbed Meta only).
+  // A fresh DB seeds test mode ON, so the dashboard switch ALSO gates
+  // sends (effective dry-run = test mode; LOG_ONLY env is only the
+  // first-boot default). Turn it off so this instance really attempts
+  // the Meta send (stubbed Meta only).
   r = await api3('/api/agent/test-mode', { method: 'PUT', body: JSON.stringify({ testMode: false }) });
   check('93. send-fail: login works + test-mode OFF (dryRun false, sends really attempt)',
     loginOk3 && r.status === 200 && r.json?.testMode === false && r.json?.dryRun === false);
