@@ -330,7 +330,7 @@ export async function fetchContact(conversationId: string, signal?: AbortSignal)
 }
 
 export async function startMetaOAuth(platform: Platform): Promise<string> {
-  const data = await apiJson<{ authorizationUrl: string }>(`/auth/meta/${platform}/start`)
+  const data = await apiJson<{ authorizationUrl: string }>(`/auth/meta/${platform}/start?format=json`)
   if (typeof data.authorizationUrl !== 'string' || !data.authorizationUrl) {
     throw new ApiError(0, 'no_authorization_url')
   }

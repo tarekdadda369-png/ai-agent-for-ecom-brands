@@ -7,6 +7,7 @@ import { PlatformIcon } from '@/components/brand-icons'
 import { GlowButton } from '@/components/ui/glow-button'
 import { ApiErrorState, DemoBadge } from '@/components/api-error'
 import {
+  ApiError,
   refreshConnectionToken,
   setConnectionCapability,
   startMetaOAuth,
@@ -169,8 +170,15 @@ export function ConnectionsPage({ snapshot, snapshotError, onRetry }: { snapshot
     try {
       const authorizationUrl = await startMetaOAuth('instagram')
       location.assign(authorizationUrl)
-    } catch {
-      showNotice(t('Échec de la connexion — réessayez.'))
+    } catch (err) {
+      // Surface the real cause instead of a generic message: a missing
+      // IG_APP_ID on the server is a setup fix, not a retry.
+      const detail = err instanceof ApiError ? err.message : ''
+      showNotice(
+        detail === 'missing_ig_app_id'
+          ? 'IG_APP_ID is missing — add it in Render → Environment.'
+          : t('Échec de la connexion — réessayez.'),
+      )
     }
   }
 
