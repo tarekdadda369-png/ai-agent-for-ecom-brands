@@ -6,10 +6,12 @@ import { GlowButton } from '@/components/ui/glow-button'
 import { ApiErrorState, DemoBadge } from '@/components/api-error'
 import {
   fetchProducts,
+  fetchCountries,
   fetchStoreInfo,
   saveProducts,
   saveStoreInfo,
   type ProductView,
+  type CountryOption,
   type StoreInfo,
 } from '@/lib/data'
 
@@ -140,8 +142,9 @@ export function ProductsPage() {
   const [infoSaving, setInfoSaving] = useState(false)
   const [infoSavedAt, setInfoSavedAt] = useState<string | null>(null)
   const [infoError, setInfoError] = useState<string | null>(null)
+  const [countries, setCountries] = useState<CountryOption[]>([])
   const fileInput = useRef<HTMLInputElement>(null)
-  const { t } = usePreferences()
+  const { t, locale } = usePreferences()
 
   const load = useCallback(() => {
     setFailed(false)
@@ -154,10 +157,18 @@ export function ProductsPage() {
       .catch(() => {
         if (!controller.signal.aborted) setFailed(true)
       })
+    fetchCountries(controller.signal).then(setCountries).catch(() => { /* optional list */ })
     return () => controller.abort()
   }, [])
 
   useEffect(() => load(), [load])
+
+  /** Picking a country also sets its currency (still editable). */
+  const pickCountry = (code: string) => {
+    if (!storeInfo) return
+    const c = countries.find((x) => x.code === code)
+    setStoreInfo({ ...storeInfo, country: code, currency: c?.currency ?? storeInfo.currency })
+  }
 
   const patchProduct = (id: string, patch: Partial<ProductView>) =>
     setProducts((prev) => (prev ?? []).map((p) => (p.id === id ? { ...p, ...patch } : p)))
@@ -165,7 +176,7 @@ export function ProductsPage() {
   const addProduct = () =>
     setProducts((prev) => [
       ...(prev ?? []),
-      { id: `new-${Date.now()}`, name: '', price: 0, currency: 'SAR', sizes: [], stock: null },
+      { id: `new-${Date.now()}`, name: '', price: 0, currency: storeInfo?.currency || prev?.[0]?.currency || 'SAR', sizes: [], stock: null },
     ])
 
   const saveAll = async () => {
@@ -238,7 +249,7 @@ export function ProductsPage() {
   }
 
   const loading = products === null || storeInfo === null
-  const infoFields: { key: keyof StoreInfo; label: string; multiline?: boolean }[] = [
+  const infoFields: { key: Exclude<keyof StoreInfo, 'country' | 'currency' | 'name'>; label: string; multiline?: boolean }[] = [
     { key: 'delivery', label: t('Livraison'), multiline: true },
     { key: 'returns', label: t('Retours'), multiline: true },
     { key: 'payment', label: t('Paiement'), multiline: true },
@@ -327,6 +338,37 @@ export function ProductsPage() {
             </div>
           ) : (
             <div className="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+              <label className="block sm:col-span-2">
+                <span className="mb-1.5 block text-[12.5px] font-medium text-muted">{t('Nom de la boutique')}</span>
+                <input
+                  value={storeInfo.name}
+                  placeholder={t('Le nom que l’agent utilise pour se présenter')}
+                  onChange={(e) => setStoreInfo({ ...storeInfo, name: e.target.value })}
+                  className={inputCls}
+                />
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[12.5px] font-medium text-muted">{t('Pays')}</span>
+                <select value={storeInfo.country} onChange={(e) => pickCountry(e.target.value)} className={cn(inputCls, 'cursor-pointer')}>
+                  <option value="">{t('Choisir un pays')}</option>
+                  {countries.map((c) => (
+                    <option key={c.code} value={c.code} className="bg-panel text-ink">
+                      {locale === 'ar' ? c.name_ar : c.name_en} ({c.dial.startsWith('+') ? c.dial : `+${c.dial}`})
+                    </option>
+                  ))}
+                </select>
+                <span className="mt-1 block text-[11.5px] leading-[1.5] text-muted">{t('Sert à valider les numéros de téléphone et à proposer les villes.')}</span>
+              </label>
+              <label className="block">
+                <span className="mb-1.5 block text-[12.5px] font-medium text-muted">{t('Devise')}</span>
+                <input
+                  value={storeInfo.currency}
+                  maxLength={3}
+                  placeholder="SAR"
+                  onChange={(e) => setStoreInfo({ ...storeInfo, currency: e.target.value.toUpperCase().replace(/[^A-Z]/g, '') })}
+                  className={cn(inputCls, 'font-mono uppercase')}
+                />
+              </label>
               {infoFields.map(({ key, label, multiline }) => (
                 <label key={key} className={cn('block', multiline && key !== 'hours' && 'sm:col-span-2')}>
                   <span className="mb-1.5 block text-[12.5px] font-medium text-muted">{label}</span>

@@ -468,101 +468,181 @@ export async function fetchSources(signal?: AbortSignal): Promise<SourceView[]> 
 /* Home: stats, orders, agent control                                  */
 /* ------------------------------------------------------------------ */
 
+export type OrderStatus =
+  | 'new' | 'confirmed' | 'shipped' | 'delivered'
+  | 'cancelled' | 'refused' | 'needs_review' | 'needs_human' | 'abandoned'
+
+/** One order as /api/stats returns it (the DB row, camelCased). */
 export interface OrderView {
   id: string
-  customerName?: string | null
-  name?: string | null
-  phone?: string | null
-  city?: string | null
-  size?: string | null
-  product?: string | null
-  productName?: string | null
-  total?: number | null
-  value?: number | null
-  totalValueSar?: number | null
-  currency?: string | null
-  status?: string | null
-  createdAt?: string | null
-  at?: string | null
+  /** Instagram sender id — also the conversation id. */
+  sender: string | null
+  name: string | null
+  phone: string | null
+  city: string | null
+  size: string | null
+  productName: string | null
+  price: number | null
+  currency: string
+  status: OrderStatus | string
+  createdAt: string | null
 }
 
 export interface HumanQueueItem {
   id: string
-  conversationId?: string | null
-  contactName?: string | null
-  name?: string | null
-  reason?: string | null
-  text?: string | null
-  at?: string | null
+  type: string
+  /** Instagram sender id — also the conversation id. */
+  sender: string | null
+  username: string | null
+  text: string | null
+  reason: string | null
+  createdAt: string | null
 }
 
+export type ActivityType = 'order' | 'comment' | 'dm' | 'human'
+
 export interface ActivityItem {
-  id?: string
-  text?: string
-  at?: string | null
-  createdAt?: string | null
+  type: ActivityType | string
+  ts: string
+  /** Who: customer name, @username or sender id. */
+  actor: string
+  /** What: product (+size), comment text or flag reason. */
+  subject: string
+  amount: number | null
+  currency: string | null
+  status: string | null
+  /** Conversation id to open, when there is one. */
+  ref: string | null
+}
+
+export interface DailyPoint {
+  /** YYYY-MM-DD (UTC) */
+  day: string
+  orders: number
+  revenue: number
 }
 
 export interface StatsView {
   commentsHandled: number
   dmsStarted: number
   ordersTaken: number
-  totalValueSar: number
-  funnel: { comments: number; dms: number; orders: number }
+  revenue: { currency: string; total: number }[]
+  funnel: { comments: number; dms: number; orders: number; dmRate: number; orderRate: number }
   openHuman: number
   orders: OrderView[]
   humanQueue: HumanQueueItem[]
   activity: ActivityItem[]
-  agentRunning?: boolean
-  testMode?: boolean
+  daily: DailyPoint[]
+  agentRunning: boolean
+  testMode: boolean
+  currency: string
+  storeName: string
+  /** Replies sent so far: answered by rules (free) vs by the AI model. */
+  replies: { rules: number; ai: number } | null
 }
 
-function normalizeFunnel(raw: unknown): { comments: number; dms: number; orders: number } {
-  if (Array.isArray(raw)) {
-    return { comments: Number(raw[0] ?? 0) || 0, dms: Number(raw[1] ?? 0) || 0, orders: Number(raw[2] ?? 0) || 0 }
+/** Period filter for the dashboard: last N days, or null = all time. */
+export type Period = 7 | 30 | null
+
+const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+const strOrNull = (v: unknown) => (typeof v === 'string' && v ? v : null)
+
+function toOrder(raw: Record<string, unknown>): OrderView {
+  return {
+    id: String(raw.id ?? ''),
+    sender: strOrNull(raw.sender),
+    name: strOrNull(raw.name) ?? strOrNull(raw.customer),
+    phone: strOrNull(raw.phone),
+    city: strOrNull(raw.city),
+    size: strOrNull(raw.size),
+    productName: strOrNull(raw.productName),
+    price: typeof raw.price === 'number' ? raw.price : null,
+    currency: strOrNull(raw.currency) ?? 'SAR',
+    status: strOrNull(raw.status) ?? 'new',
+    createdAt: strOrNull(raw.createdAt),
   }
-  if (raw && typeof raw === 'object') {
-    const f = raw as Record<string, unknown>
-    return {
-      comments: Number(f.comments ?? f.commentsHandled ?? 0) || 0,
-      dms: Number(f.dms ?? f.dmsStarted ?? 0) || 0,
-      orders: Number(f.orders ?? f.ordersTaken ?? 0) || 0,
-    }
-  }
-  return { comments: 0, dms: 0, orders: 0 }
 }
 
-export async function fetchStats(signal?: AbortSignal): Promise<StatsView> {
+function toHuman(raw: Record<string, unknown>): HumanQueueItem {
+  return {
+    id: String(raw.id ?? ''),
+    type: strOrNull(raw.type) ?? 'dm',
+    sender: strOrNull(raw.sender),
+    username: strOrNull(raw.username),
+    text: strOrNull(raw.text),
+    reason: strOrNull(raw.reason),
+    createdAt: strOrNull(raw.createdAt),
+  }
+}
+
+const list = (v: unknown) => (Array.isArray(v) ? (v as Record<string, unknown>[]) : [])
+
+export async function fetchStats(period: Period, signal?: AbortSignal): Promise<StatsView> {
   if (DEMO_MODE) {
     return {
-      commentsHandled: 12, dmsStarted: 9, ordersTaken: 5, totalValueSar: 3100,
-      funnel: { comments: 12, dms: 9, orders: 5 }, openHuman: 0,
-      orders: [], humanQueue: [], activity: [], agentRunning: true, testMode: true,
+      commentsHandled: 12, dmsStarted: 9, ordersTaken: 5, revenue: [{ currency: 'SAR', total: 3100 }],
+      funnel: { comments: 12, dms: 9, orders: 5, dmRate: 75, orderRate: 56 }, openHuman: 0,
+      orders: [], humanQueue: [], activity: [], daily: [], agentRunning: true, testMode: true,
+      currency: 'SAR', storeName: 'Demo', replies: null,
     }
   }
-  const data = await apiJson<Record<string, unknown>>('/api/stats', { signal })
-  const num = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0)
+  const data = await apiJson<Record<string, unknown>>(`/api/stats${period ? `?days=${period}` : ''}`, { signal })
+  const s = (data.stats ?? {}) as Record<string, unknown>
+  const f = (s.funnel ?? {}) as Record<string, unknown>
+  const llm = data.llm as Record<string, unknown> | undefined
   return {
-    commentsHandled: num(data.commentsHandled),
-    dmsStarted: num(data.dmsStarted),
-    ordersTaken: num(data.ordersTaken),
-    totalValueSar: num(data.totalValueSar ?? data.totalValue ?? data.revenue),
-    funnel: normalizeFunnel(data.funnel ?? data),
-    openHuman: num(data.openHuman ?? (Array.isArray(data.humanQueue) ? data.humanQueue.length : 0)),
-    orders: Array.isArray(data.orders) ? (data.orders as OrderView[]) : [],
-    humanQueue: Array.isArray(data.humanQueue) ? (data.humanQueue as HumanQueueItem[]) : [],
-    activity: Array.isArray(data.activity) ? (data.activity as ActivityItem[]) : [],
-    agentRunning: typeof data.agentRunning === 'boolean' ? data.agentRunning : undefined,
-    testMode: typeof data.testMode === 'boolean' ? data.testMode : undefined,
+    commentsHandled: num(s.commentsHandled),
+    dmsStarted: num(s.dmsStarted),
+    ordersTaken: num(s.ordersTaken),
+    revenue: list(s.revenue).map((r) => ({ currency: String(r.currency ?? ''), total: num(r.total) })),
+    funnel: {
+      comments: num(f.comments), dms: num(f.dms), orders: num(f.orders),
+      dmRate: num(f.dmRate), orderRate: num(f.orderRate),
+    },
+    openHuman: num(s.openHuman),
+    orders: list(data.orders).map(toOrder),
+    humanQueue: list(data.humanQueue).map(toHuman),
+    activity: list(data.activity).map((a) => ({
+      type: String(a.type ?? ''),
+      ts: String(a.ts ?? ''),
+      actor: String(a.actor ?? ''),
+      subject: String(a.subject ?? ''),
+      amount: typeof a.amount === 'number' ? a.amount : null,
+      currency: strOrNull(a.currency),
+      status: strOrNull(a.status),
+      ref: strOrNull(a.ref),
+    })),
+    daily: list(data.daily).map((d) => ({ day: String(d.day ?? ''), orders: num(d.orders), revenue: num(d.revenue) })),
+    agentRunning: data.agentStopped !== true,
+    testMode: data.testMode === true,
+    currency: strOrNull(data.currency) ?? 'SAR',
+    storeName: strOrNull(data.storeName) ?? '',
+    replies: llm ? { rules: num(llm.rules_answered), ai: num(llm.llm_answered) } : null,
   }
 }
 
-export async function fetchOrders(signal?: AbortSignal): Promise<OrderView[]> {
-  if (DEMO_MODE) return []
-  const data = await apiJson<{ orders: OrderView[] } | OrderView[]>('/api/orders', { signal })
-  const orders = Array.isArray(data) ? data : data.orders
-  if (!Array.isArray(orders)) throw new ApiError(0, 'api_shape')
-  return orders
+export async function updateOrderStatus(id: string, status: OrderStatus): Promise<boolean> {
+  if (DEMO_MODE) return true
+  try {
+    const res = await api(`/api/orders/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ status }),
+    })
+    return res.ok
+  } catch {
+    return false
+  }
+}
+
+export async function resolveHuman(id: string): Promise<boolean> {
+  if (DEMO_MODE) return true
+  try {
+    const res = await api(`/api/human/${encodeURIComponent(id)}/resolve`, { method: 'POST' })
+    return res.ok
+  } catch {
+    return false
+  }
 }
 
 export async function setAgentRunning(running: boolean): Promise<boolean> {
@@ -660,6 +740,12 @@ export async function saveProducts(products: ProductView[]): Promise<boolean> {
 }
 
 export interface StoreInfo {
+  /** ISO country code (SA, AE, MA, …) — drives phone validation, currency and city hints. */
+  country: string
+  /** ISO currency code (SAR, AED, MAD, …). */
+  currency: string
+  /** Store name the agent introduces itself with. */
+  name: string
   delivery: string
   returns: string
   payment: string
@@ -667,7 +753,7 @@ export interface StoreInfo {
   about: string
 }
 
-const EMPTY_STORE_INFO: StoreInfo = { delivery: '', returns: '', payment: '', hours: '', about: '' }
+const EMPTY_STORE_INFO: StoreInfo = { country: '', currency: '', name: '', delivery: '', returns: '', payment: '', hours: '', about: '' }
 
 export async function fetchStoreInfo(signal?: AbortSignal): Promise<StoreInfo> {
   if (DEMO_MODE) return { ...EMPTY_STORE_INFO }
@@ -676,6 +762,9 @@ export async function fetchStoreInfo(signal?: AbortSignal): Promise<StoreInfo> {
   if (!info || typeof info !== 'object') throw new ApiError(0, 'api_shape')
   const str = (v: unknown) => (typeof v === 'string' ? v : '')
   return {
+    country: str(info.country).toUpperCase(),
+    currency: str(info.currency).toUpperCase(),
+    name: str(info.name ?? info.storeName),
     delivery: str(info.delivery),
     returns: str(info.returns ?? info.returnPolicy),
     payment: str(info.payment),
@@ -890,3 +979,17 @@ export const DEMO_SOURCES: SourceView[] = [
     lastSync: null, recordsSynced: null, actionNeeded: 'Indiquez le nom de votre logiciel et un contact — nous nous occupons du reste.',
   },
 ]
+
+export interface CountryOption {
+  code: string
+  name_en: string
+  name_ar: string
+  currency: string
+  dial: string
+}
+
+export async function fetchCountries(signal?: AbortSignal): Promise<CountryOption[]> {
+  if (DEMO_MODE) return []
+  const data = await apiJson<{ countries?: CountryOption[] }>('/api/countries', { signal })
+  return Array.isArray(data.countries) ? data.countries : []
+}

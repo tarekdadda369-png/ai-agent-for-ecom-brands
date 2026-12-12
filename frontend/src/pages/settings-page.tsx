@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Check, ChevronDown, LogOut, Moon, Sun } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getTimezoneOffsetLabel, usePreferences, type Locale } from '@/lib/i18n'
+import { TIMEZONES, getTimezoneOffsetLabel, usePreferences, type Locale } from '@/lib/i18n'
 import { logout, type Me } from '@/lib/data'
 
 /**
@@ -110,9 +110,9 @@ export function SettingsPage({ me, onLoggedOut }: { me: Me | null; onLoggedOut: 
   const { locale, setLocale, timezone, setTimezone, theme, toggleTheme, t } = usePreferences()
   const [announcement, setAnnouncement] = useState('')
   const [loggingOut, setLoggingOut] = useState(false)
-  const timezoneOptions = ['Africa/Algiers', 'Europe/Paris'].map((value) => ({
-    value,
-    label: `${t(value === 'Africa/Algiers' ? 'Alger' : 'Paris')} (${getTimezoneOffsetLabel(value, locale)})`,
+  const timezoneOptions = TIMEZONES.map((z) => ({
+    value: z.value,
+    label: `${t(z.label)} (${getTimezoneOffsetLabel(z.value, locale)})`,
   }))
 
   const handleLogout = async () => {
@@ -129,7 +129,7 @@ export function SettingsPage({ me, onLoggedOut }: { me: Me | null; onLoggedOut: 
         <div className="mx-auto max-w-[720px]">
           <h1 className="text-[17px] font-semibold tracking-[-0.02em]">{t('Paramètres')}</h1>
           <p className="mt-1.5 text-[13px] leading-[1.7] text-muted">
-            {t("Les informations de votre espace. Le comportement de l'automatisation est configuré avec notre équipe - demandez-nous toute modification.")}
+            {t('Langue, fuseau horaire et apparence de ce tableau de bord. Les infos de la boutique (pays, livraison, paiement) se règlent dans Produits.')}
           </p>
         </div>
       </div>
@@ -138,8 +138,8 @@ export function SettingsPage({ me, onLoggedOut }: { me: Me | null; onLoggedOut: 
         <div className="card">
           <h2 className="text-[12.5px] font-semibold text-muted">{t('Espace de travail')}</h2>
           <div className="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <ReadOnlyRow label={t("Nom de l'entreprise")} value={me?.workspaceName} />
-            <ReadOnlyRow label={t('Email de contact')} value={me?.userEmail} />
+            {me?.workspaceName && <ReadOnlyRow label={t("Nom de l'entreprise")} value={me.workspaceName} />}
+            {me?.userEmail && <ReadOnlyRow label={t('Email de contact')} value={me.userEmail} />}
             <Select
               label={t("Langue de l'interface")}
               value={locale}
@@ -160,8 +160,7 @@ export function SettingsPage({ me, onLoggedOut }: { me: Me | null; onLoggedOut: 
         <div className="card">
           <h2 className="text-[12.5px] font-semibold text-muted">{t('Mon compte')}</h2>
           <div className="mt-3 grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <ReadOnlyRow label={t('Nom')} value={me?.userName} />
-            <ReadOnlyRow label={t('Email')} value={me?.userEmail} />
+            {me?.userName && <ReadOnlyRow label={t('Nom')} value={me.userName} />}
             <div>
               <span className="mb-1.5 block text-[12.5px] font-medium text-muted">{t('Rôle')}</span>
               <span className="inline-block rounded-full border border-accent-line bg-accent-soft px-3 py-1.5 text-[12px] font-semibold text-accent-ink">{me?.role ? t(me.role) : t('Propriétaire')}</span>
