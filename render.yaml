@@ -1,26 +1,26 @@
-# Render deploy for instagram-sales-system-v2
-# Push this repo to GitHub, then in Render: New > Web Service > Deploy from GitHub
-# Render will read this file automatically.
-# NOTE: build:all builds the backend AND the React dashboard (frontend/dist),
-# which the server serves at / so /api stays same-origin.
+# Render deploy — one web service per store (free plan works for demos).
+# Data survives restarts on the FREE plan: Litestream (installed at build
+# time) restores the SQLite DB from S3-compatible storage on boot and
+# backs up every change. Set the LITESTREAM_* vars below (see DEPLOY.md).
+# When a client pays, switch plan to starter — nothing else changes.
 services:
   - type: web
-    name: instagram-sales-system-v2
+    name: ai-agent-for-ecom-brands
     env: node
     plan: free
     buildCommand: npm install && npm run build:all
-    startCommand: npm start
+    startCommand: sh scripts/start.sh
+    healthCheckPath: /api/health
     envVars:
       - key: NODE_VERSION
         value: 24
       - key: LOG_ONLY
         value: "true"
-      - key: PORT
-        value: "3000"
-      # Secrets — set these in Render dashboard > Environment, never in this file:
+      - key: SEED_DEMO
+        value: "false"
+      # Secrets — set in Render dashboard > Environment, never in this file:
       # VERIFY_TOKEN, APP_SECRET, IG_APP_SECRET, IG_APP_ID, IG_ID, PAGE_ACCESS_TOKEN
-      # SEED_PASSWORD (change from demo-1234!), SESSION_SECRET, TOKEN_ENC_KEY
-      # META_GRAPH_BASE=https://graph.instagram.com
-      # META_API_VERSION=v21.0
-      # DB_PATH defaults to data/sales.db (SQLite file on disk — note: Render
-      # free disks are ephemeral; move to Postgres/Supabase for paying clients)
+      # SEED_PASSWORD, SESSION_SECRET, TOKEN_ENC_KEY, OPENROUTER_API_KEY
+      # Backup (free — Backblaze B2 or Cloudflare R2):
+      # LITESTREAM_REPLICA_URL=s3://<bucket>/sales.db?endpoint=<s3-endpoint>
+      # LITESTREAM_ACCESS_KEY_ID, LITESTREAM_SECRET_ACCESS_KEY

@@ -74,7 +74,7 @@ curl https://ai-agent-for-ecom-brands.onrender.com/api/health
 ```
 
 1. Open `https://ai-agent-for-ecom-brands.onrender.com/` → the panel login page (not JSON).
-2. Log in with `SEED_PASSWORD`. Home shows the seeded demo numbers: 12 comments → 9 DMs → 5 orders, 3,100 SAR.
+2. Log in with `SEED_PASSWORD`. With `SEED_DEMO=false` Home starts empty and shows the **Get set up** checklist (connect Instagram, products, country/delivery/payment, go live). With demo seed on, it shows 12 comments → 9 DMs → 5 orders, 3,100 SAR.
 3. `GET /api/stats` without login → `401` (auth works).
 4. From a personal account, DM `test_n8n`: `بكام العباية الكلاسيك؟` → Render Logs show `[inbox]` + `[DRY RUN] Would send...`, and the panel DM count moves 9 → 10.
 5. Friend DMs Tarek's personal account → Logs show `[filter] Ignored: DM for different IG account`, count stays 10 (recipient filter).
@@ -86,5 +86,41 @@ Only when all of the above pass, flip test mode off in the panel for a real live
 ## 5. After go-live
 
 - Watch Render Logs for the first 24h; refunds/complaints go to the human queue.
-- **SQLite warning:** on Render free, `data/sales.db` resets on redeploy. Before the first paying client, move to Postgres/Supabase (swap `src/db.ts`) and re-seed.
+- Data persistence: see section 6 — without it, every Render restart wipes orders and the Instagram connection.
 - Rotate `SEED_PASSWORD` after the first login; store it in a password manager, never in chat.
+
+## 6. Keep data across restarts — free (Litestream)
+
+Render free has no persistent disk: the instance restarts every few hours and
+on every deploy, and `data/sales.db` is lost. `npm start` runs
+`scripts/start.sh`, which uses **Litestream** to stream every SQLite change to
+S3-compatible storage and restore it on boot. Cost: $0 within free tiers.
+
+1. Create a free bucket — **Cloudflare R2** (10 GB free) or **Backblaze B2**
+   (10 GB free). Make it private.
+2. Create an access key limited to that bucket.
+3. Render → service → Environment, add (never in git or chat):
+   - `LITESTREAM_REPLICA_URL` = `s3://<bucket>/sales.db?endpoint=<s3-endpoint>`
+     - R2: endpoint `https://<account-id>.r2.cloudflarestorage.com`
+     - B2: endpoint `https://s3.<region>.backblazeb2.com`
+   - `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY`
+   - `SEED_DEMO` = `false` (a real store starts empty, no fake demo rows)
+4. Build command must be `npm install && npm run build:all` (it downloads the
+   Litestream binary into `bin/`). Start command: `npm start`.
+5. Deploy. Logs show `[start] Litestream replicating ...`. Restart the service
+   from the dashboard → the products / store info you saved are still there.
+
+Without `LITESTREAM_REPLICA_URL` the app still runs (plain node) and logs a
+warning that data will not survive a restart.
+
+### Free-tier tips
+
+- Render free sleeps after 15 min without traffic, and a sleeping server
+  misses nothing (Meta retries webhooks), but the first reply is slow. A free
+  uptime pinger (e.g. cron-job.org) on `/api/health` every 10 min keeps it
+  awake.
+- Render gives 750 free instance-hours per month **per workspace**. Two
+  always-on free services (e.g. this one + n8n) need ~1,460 h, so suspend the
+  service you do not use.
+- Upgrade path when the first client pays: Render Starter ($7/mo, no sleep)
+  + a persistent disk, or keep Litestream (it also works as a backup).

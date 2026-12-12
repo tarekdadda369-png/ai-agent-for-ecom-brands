@@ -68,6 +68,8 @@ Copy `.env.example` to `.env`. Never commit a real `.env`.
 | `META_API_VERSION` | `v21.0` (default). |
 | `LOG_ONLY` | `true` = log replies, don't send. Default `true`. |
 | `DB_PATH` | SQLite file, default `data/sales.db`. |
+| `SEED_DEMO` | `false` = start with an empty store (production). Default `true` loads the demo abaya store. |
+| `LITESTREAM_REPLICA_URL`, `LITESTREAM_ACCESS_KEY_ID`, `LITESTREAM_SECRET_ACCESS_KEY` | Free continuous backup of the SQLite file to R2/B2 so data survives restarts — see DEPLOY.md §6. |
 | `REDIS_URL` | Optional. When set, context memory (in-progress orders, dedup, debounce bursts) lives in Redis instead of SQLite — so it survives a server restart. Recommended host: Upstash free tier. When unset, the SQLite fallback is used and everything still works. Never log or share this URL (it contains credentials). |
 | `SEED_PASSWORD` | First-boot panel password (default `demo-1234`). |
 | `SESSION_SECRET` | Signs session cookies. Set a long random value in production. |
@@ -82,7 +84,8 @@ Copy `.env.example` to `.env`. Never commit a real `.env`.
 - `GET /` — the React panel (login → Home dashboard).
 - `GET /panel` — legacy server-rendered panel (public, kept from v1).
 - Auth: `POST /api/auth/login`, `POST /api/auth/logout`, `GET /api/auth/me`.
-- `GET /api/stats` — comments / DMs / orders / revenue / funnel / human queue.
+- `GET /api/stats?days=7|30` — KPIs, revenue per currency, funnel rates, orders per day, orders, human queue, activity (all from the DB).
+- `PATCH /api/orders/:id/status`, `POST /api/human/:id/resolve`, `GET /api/countries`.
 - `GET /api/conversations`, `GET /api/conversations/:id` (+ live Meta merge), `PATCH /api/conversations/:id/mode`, `POST /api/conversations/:id/messages` (human reply — really sends, refuses outside the 24h window), `GET /api/conversations/:id/contact`.
 - `GET /api/connections`, `PATCH /api/connections/:id/capability`, `POST /api/connections/:id/refresh-token` (manual token renewal — see Token lifecycle).
 - `GET /api/comments`, `POST /api/connections/:id/comments/:commentId/replies`.
@@ -92,7 +95,7 @@ Copy `.env.example` to `.env`. Never commit a real `.env`.
 
 ## Panel (frontend/)
 
-Vite + React 19 + TypeScript + Tailwind 4, same dark "Noir Glass" design as the dashboard repo. Pages: Home (numbers, funnel graph, orders, human queue, Stop button, test mode), Conversations (Instagram inbox; WhatsApp/Messenger are honest "coming soon"), Comments (Instagram only), Connections (Connect Instagram), Sources (Sheets import + CSV/Excel + Documents), Products (editable table + CSV export/import + Store info box), Settings. French + Arabic + English. Mobile-first: single column on phones, big tap targets, bottom nav.
+Vite + React 19 + TypeScript + Tailwind 4, same dark "Noir Glass" design as the dashboard repo. Pages: Home (setup checklist, period filter, KPIs with conversion rates, orders-per-day chart, orders with editable status, human queue with Reply/Done, activity, Stop button, test mode), Conversations (Instagram inbox; WhatsApp/Messenger are honest "coming soon"), Comments (Instagram only), Connections (Connect Instagram), Sources (Sheets import + CSV/Excel + Documents), Products (editable table + CSV export/import + Store info: name, country, currency, delivery, payment), Settings. French + Arabic + English. Mobile-first: single column on phones, big tap targets, bottom nav.
 
 ## Tests
 
@@ -109,15 +112,36 @@ npm test   # 118 checks: 17 webhook + 34 funnel + 67 v2 API (auth, threads, mode
 
 See [DEPLOY.md](DEPLOY.md) for the exact GitHub push + Render steps. **Do not deploy until tested and Tarek confirms.**
 
+## Code layout
+
+```
+src/
+  index.ts              bootstrap only: config check, DB, routes, background jobs
+  config.ts             every env var in one place
+  db.ts                 SQLite repository (the only data source for the panel)
+  core/                 account (which IG account / token), countries (phone + currency
+                        per Arab country), store-profile, catalog (product matching)
+  agent/                rules.ts (order state machine, intents — no AI cost), llm.ts
+                        (AI fallback with reply validation: no invented prices/refunds)
+  pipeline/             webhook-inbox (durable inbox + retries), comments, dm (debounce)
+  channels/instagram.ts Meta Graph API sends with retry/backoff + dry-run gate
+  http/                 api, auth, oauth, signature, views
+  services/dashboard.ts every number the panel shows, computed from the DB
+```
+
+Patterns: durable webhook inbox (Meta events are stored before processing, replayed on
+restart), rules-first with LLM fallback, an order-draft state machine, retry with backoff
+on Meta sends, and fail-safe to the human queue (refunds, complaints, send failures never
+get an invented answer).
+
 ## Limits / TODO (honest)
 
-- **SQLite file on disk.** On Render free, the disk resets on redeploy — customer data would be lost. Paying clients need the Postgres/Supabase swap (the storage module in `src/db.ts` is the one place to swap).
-- **OAuth callback untested live.** The code paths are implemented, but a real Meta code exchange has not been run yet. Do a real Connect Instagram run before promising clients.
-- **`/panel` is still public** (legacy v1). Put it behind login or remove it before real clients.
-- **No CSV/Sheets import endpoint yet.** Sources honestly report `needs_setup` until one lands; the panel's CSV import works client-side for products.
-- **Stats totals are SAR** (`totalValueSar`) — the demo store is SAR. Multi-currency totals need a follow-up.
-- **Delivery/payment in rule-based replies** still come from `src/products.json`; the panel's Store info box feeds the AI prompt. Moving delivery into the DB is a follow-up.
-- **Phone check:** the panel was verified by build + responsive-class audit, not a real phone render. Check it on a real phone before the first client demo, especially the 7-item bottom nav.
+- **Data persistence on Render free needs Litestream configured** (DEPLOY.md §6). Without
+  the `LITESTREAM_*` env vars, every restart wipes the database.
+- **One store per server.** The schema has `store_id`, but the routes serve `store-1`.
+  Multi-tenant (one server for several clients) is the next step after the first clients.
+- **WhatsApp / Messenger** show as "coming soon" — Instagram only for now.
+- **No Sheets import endpoint yet.** The products CSV import works client-side.
 
 ## LLM (OpenRouter + Gemini)
 

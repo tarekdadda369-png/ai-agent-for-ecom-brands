@@ -9,14 +9,12 @@
  *    a human. Everything else is a log.
  *  - Arabic + English labels, mobile-friendly, no external assets
  *    (no CDN, no fonts to download — it works on a shop owner's phone).
- *  - Data comes ONLY from data/store.json via getStats()/loadStore().
- *    Nothing is hard-coded or fake, except the clearly-marked seed rows.
- *
- * Production TODO: put /panel behind auth (per-client login), and serve
- * one panel per client. Today there is no auth — demo only, do not
- * expose this panel publicly with real customer names/phones.
+ *  - Data comes ONLY from the SQLite DB (services/dashboard.ts).
+ *  - Behind login (it shows customer names and phones).
+ * The React panel at / is the main UI; this page is a no-JS fallback.
  */
-import { getStats, loadStore, type Stats } from './store.js';
+import { getStore } from './db.js';
+import { getDashboard } from './services/dashboard.js';
 
 function esc(s: string): string {
   return s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
@@ -31,23 +29,25 @@ function timeAgo(iso: string): string {
 }
 
 export function renderPanel(): string {
-  const stats: Stats = getStats();
-  const store = loadStore();
-  const ordersToConfirm = store.orders.filter((o) => o.status === 'new').slice().reverse();
-  const recentOrders = store.orders.slice().reverse().slice(0, 8);
-  const humanOpen = store.humanQueue.filter((h) => h.status === 'open');
-  const activity = store.activity.slice(0, 12);
+  const d = getDashboard();
+  const stats = d.stats;
+  const storeName = esc(getStore()?.name ?? 'Store');
+  const ordersToConfirm = d.orders.filter((o) => o.status === 'new');
+  const recentOrders = d.orders.slice(0, 8);
+  const humanOpen = d.humanQueue;
+  const activity = d.activity.slice(0, 12);
+  const revenue = stats.revenue.map((r) => `${r.total} ${esc(r.currency)}`).join(' + ') || '0';
   const f = stats.funnel;
 
   const orderRows = recentOrders
     .map(
-      (o) => `<tr><td>${esc(o.id)}</td><td>${esc(o.productName)} (${esc(o.size)})</td><td>${esc(o.name)} · ${esc(o.city)}</td><td>${o.priceSar} SAR</td><td><span class="badge ${o.status}">${o.status === 'new' ? 'needs confirm' : o.status}</span></td><td>${timeAgo(o.createdAt)}</td></tr>`,
+      (o) => `<tr><td>${esc(o.id)}</td><td>${esc(o.productName ?? '')}${o.size ? ` (${esc(o.size)})` : ''}</td><td>${esc(o.name ?? '')} · ${esc(o.city ?? '')}</td><td>${o.price} ${esc(o.currency)}</td><td><span class="badge ${o.status}">${o.status === 'new' ? 'needs confirm' : o.status}</span></td><td>${timeAgo(o.createdAt)}</td></tr>`,
     )
     .join('');
   const humanRows = humanOpen.length
     ? humanOpen
         .map(
-          (h) => `<tr><td><span class="badge human">${h.type}</span></td><td>${esc(h.username)}</td><td>${esc(h.text)}</td><td>${esc(h.reason)}</td><td>${timeAgo(h.createdAt)}</td></tr>`,
+          (h) => `<tr><td><span class="badge human">${h.type}</span></td><td>${esc(h.username || h.sender)}</td><td>${esc(h.text)}</td><td>${esc(h.reason)}</td><td>${timeAgo(h.createdAt)}</td></tr>`,
         )
         .join('')
     : '<tr><td colspan="5">No chats need a human right now. 🎉 — لا توجد محادثات تحتاج تدخل بشري حالياً.</td></tr>';
@@ -60,7 +60,7 @@ export function renderPanel(): string {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Control Panel — لوحة التحكم | Abaya Store</title>
+<title>Control Panel — لوحة التحكم | ${storeName}</title>
 <style>
   *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,"Segoe UI",Arial,sans-serif;background:#f6f4f1;color:#222}
   header{background:#1a1a1a;color:#fff;padding:18px 20px} header h1{margin:0;font-size:20px} header p{margin:4px 0 0;color:#bbb;font-size:13px}
@@ -80,12 +80,12 @@ export function renderPanel(): string {
 </style>
 </head>
 <body>
-<header><h1>📊 Control Panel — لوحة التحكم</h1><p>Comment → DM → Buy · Abaya Store — Demo · All numbers come from the live log (data/store.json)</p></header>
+<header><h1>📊 Control Panel — لوحة التحكم</h1><p>Comment → DM → Buy · ${storeName} · All numbers come from the live database</p></header>
 <div class="wrap">
   <div class="cards">
     <div class="card"><div class="num">${stats.commentsHandled}</div><div class="lbl">Comments handled</div><div class="sub">التعليقات التي تم الرد عليها</div></div>
     <div class="card"><div class="num">${stats.dmsStarted}</div><div class="lbl">DMs started</div><div class="sub">المحادثات التي بدأت في الخاص</div></div>
-    <div class="card"><div class="num">${stats.ordersTaken} · ${stats.totalValueSar} SAR</div><div class="lbl">Orders taken</div><div class="sub">الطلبات + القيمة الإجمالية · ${stats.ordersTaken} orders</div></div>
+    <div class="card"><div class="num">${stats.ordersTaken} · ${revenue}</div><div class="lbl">Orders taken</div><div class="sub">الطلبات + القيمة الإجمالية · ${stats.ordersTaken} orders</div></div>
   </div>
 
   <div class="funnel">
@@ -103,9 +103,9 @@ export function renderPanel(): string {
   <div class="tablewrap"><table><tr><th>Type</th><th>Customer</th><th>Message</th><th>Why</th><th>When</th></tr>${humanRows}</table></div>
 
   <h2>📜 Recent activity — آخر النشاطات</h2>
-  <ul class="log">${activityRows}</ul>
+  <ul class="log">${activityRows || '<li>No activity yet.</li>'}</ul>
 
-  <footer><span class="demo">Demo data: 5 seeded orders from the demo abaya store are marked in data/store.json. New comments, DMs and orders append to the same file — nothing on this page is hard-coded.</span><br>Production TODO: put this panel behind a per-client login. Do not expose it publicly with real customer names / phones.</footer>
+  <footer>Simple fallback view. The full dashboard is at <a href="/">/</a>.</footer>
 </div>
 </body>
 </html>`;

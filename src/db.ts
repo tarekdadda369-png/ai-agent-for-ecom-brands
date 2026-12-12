@@ -191,13 +191,20 @@ function seedIfEmpty(cfg: DbConfig): void {
   settingDefault('sheets_last_sync', '');
   settingDefault('csv_file_name', '');
 
-  // --- Seed from the v1 JSON log.
+  // --- Seed from the v1 JSON log (fake conversations / orders / comments).
+  // SEED_DEMO=false (production) skips it so the panel only ever shows
+  // real Instagram data; the store login and sample catalog are still made.
+  const seedDemo = (process.env.SEED_DEMO ?? 'true').toLowerCase() !== 'false';
   let seed: StoreData | null = null;
   const jsonFile = process.env.STORE_DATA_FILE && fs.existsSync(process.env.STORE_DATA_FILE)
     ? process.env.STORE_DATA_FILE
     : path.join(projectRoot, 'data', 'store.json');
-  if (fs.existsSync(jsonFile)) seed = readJsonFile(jsonFile) as StoreData;
-  if (!seed) seed = seedStore();
+  if (seedDemo) {
+    if (fs.existsSync(jsonFile)) seed = readJsonFile(jsonFile) as StoreData;
+    if (!seed) seed = seedStore();
+  } else {
+    seed = { comments: [], dms: [], orders: [], humanQueue: [], activity: [] };
+  }
 
   const insertConv = db!.prepare(
     'INSERT OR IGNORE INTO conversations(id, store_id, sender_id, contact_name, platform, mode, status, last_message, last_message_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
@@ -740,4 +747,97 @@ export function listPendingWebhookEvents(): WebhookEventRow[] {
 export function markWebhookEvent(id: number, status: WebhookEventStatus, attempts: number): void {
   getDb().prepare('UPDATE webhook_events SET status = ?, attempts = ? WHERE id = ?')
     .run(status, attempts, id);
+}
+
+// ---------------------------------------------------------------------------
+// Dashboard queries — the panel's numbers come ONLY from these tables.
+// ---------------------------------------------------------------------------
+export type HumanRow = {
+  id: string; type: string; sender: string; username: string; text: string;
+  reason: string; status: string; created_at: string;
+};
+
+export function listOpenHuman(): HumanRow[] {
+  return getDb().prepare("SELECT * FROM human_queue WHERE status = 'open' ORDER BY created_at DESC").all() as HumanRow[];
+}
+
+export function resolveHuman(id: string): boolean {
+  const res = getDb().prepare("UPDATE human_queue SET status = 'resolved' WHERE id = ?").run(id);
+  return Number(res.changes ?? 0) > 0;
+}
+
+export type FunnelCounts = {
+  comments: number; dms: number; orders: number; revenue: { currency: string; total: number }[]; openHuman: number;
+};
+
+/** Comments with buying intent, DM conversations, live orders, revenue per currency. */
+export function funnelCounts(sinceIso?: string): FunnelCounts {
+  const d = getDb();
+  const since = sinceIso ?? '0000';
+  const n = (sql: string) => Number((d.prepare(sql).get(since) as any).n);
+  return {
+    comments: n('SELECT COUNT(*) AS n FROM comments WHERE buying_intent = 1 AND created_at >= ?'),
+    dms: n('SELECT COUNT(*) AS n FROM conversations WHERE created_at >= ?'),
+    orders: n("SELECT COUNT(*) AS n FROM orders WHERE status NOT IN ('cancelled') AND created_at >= ?"),
+    revenue: d.prepare(
+      "SELECT currency, SUM(price) AS total FROM orders WHERE status NOT IN ('cancelled', 'refused') AND created_at >= ? GROUP BY currency ORDER BY total DESC",
+    ).all(since) as { currency: string; total: number }[],
+    openHuman: Number((d.prepare("SELECT COUNT(*) AS n FROM human_queue WHERE status = 'open'").get() as any).n),
+  };
+}
+
+/** Orders per day (last N days) for the dashboard chart. */
+export function ordersPerDay(days: number): { day: string; orders: number; revenue: number }[] {
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+  return getDb().prepare(
+    "SELECT substr(created_at, 1, 10) AS day, COUNT(*) AS orders, SUM(price) AS revenue FROM orders WHERE status NOT IN ('cancelled') AND created_at >= ? GROUP BY day ORDER BY day",
+  ).all(since) as { day: string; orders: number; revenue: number }[];
+}
+
+export type ActivityRow = {
+  ts: string;
+  type: 'order' | 'comment' | 'dm' | 'human';
+  /** Who: customer name / @username / sender id. */
+  actor: string;
+  /** What: product (+size) for orders, comment text, flag reason. */
+  subject: string;
+  amount: number | null;
+  currency: string | null;
+  status: string | null;
+  /** Conversation id (= Instagram sender id) when there is one. */
+  ref: string | null;
+  /** One-line English summary (legacy /panel). */
+  detail: string;
+};
+
+/** Recent activity feed built from real rows (orders, comments, new chats, human flags). */
+export function recentActivity(limit: number): ActivityRow[] {
+  const rows = getDb().prepare(`
+    SELECT * FROM (
+      SELECT created_at AS ts, 'order' AS type, COALESCE(NULLIF(name, ''), customer, '') AS actor,
+        COALESCE(product_name, '') || CASE WHEN size IS NOT NULL AND size <> '' THEN ' · ' || size ELSE '' END AS subject,
+        price AS amount, currency, status, sender AS ref FROM orders
+      UNION ALL
+      SELECT created_at, 'comment', COALESCE(username, ''), COALESCE(text, ''), NULL, NULL, status, NULL
+        FROM comments WHERE buying_intent = 1 OR status = 'new'
+      UNION ALL
+      SELECT created_at, 'dm', COALESCE(NULLIF(contact_name, ''), sender_id), '', NULL, NULL, NULL, id FROM conversations
+      UNION ALL
+      SELECT created_at, 'human', COALESCE(NULLIF(username, ''), sender, ''), COALESCE(reason, ''), NULL, NULL, status, sender
+        FROM human_queue
+    ) ORDER BY ts DESC LIMIT ?`).all(limit) as Omit<ActivityRow, 'detail'>[];
+  return rows.map((r) => ({ ...r, detail: activityDetail(r) }));
+}
+
+function activityDetail(r: Omit<ActivityRow, 'detail'>): string {
+  switch (r.type) {
+    case 'order':
+      return `Order — ${r.actor}: ${r.subject} — ${r.amount ?? 0} ${r.currency ?? ''} [${r.status}]`;
+    case 'comment':
+      return `${r.actor}: ${r.subject} → ${r.status}`;
+    case 'dm':
+      return `New chat from ${r.actor}`;
+    default:
+      return `${r.subject} — ${r.actor} [${r.status}]`;
+  }
 }

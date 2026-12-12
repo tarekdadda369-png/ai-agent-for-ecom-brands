@@ -1,24 +1,11 @@
 /**
- * store.ts — the v1 data log for the Comment → DM → Buy system.
+ * store.ts — demo seed data (types + rows) for a fresh database.
  *
- * v1 uses ONE JSON file (data/store.json) instead of a database, on purpose:
- *  - Tarek has no big coding background and the pilot stores have <50 products.
- *  - A JSON file is inspectable: open it and you can SEE every comment,
- *    DM, order and human handoff. A store owner can understand it.
- *  - The panel reads ONLY from this file — nothing on the panel is fake.
- *    The file is seeded with 5 demo orders so the panel is not empty on
- *    first run; every new event appends to the same file.
- *
- * Production TODO: replace this file with Postgres (one row per client)
- * when there are 10+ live clients, or when two servers run at once.
- * The functions below are the seam: swap load/save for SQL calls and
- * nothing else in the codebase changes.
+ * The runtime data lives in SQLite (src/db.ts). This file only describes
+ * the demo abaya store that db.ts loads into an EMPTY database when
+ * SEED_DEMO is not "false" — so a demo panel is never blank. Production
+ * sets SEED_DEMO=false and starts with an empty store.
  */
-import fs from 'node:fs';
-import path from 'node:path';
-import { fileURLToPath } from 'node:url';
-
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export type OrderStatus = 'new' | 'confirmed' | 'needs_human' | 'needs_review' | 'shipped' | 'delivered' | 'refused' | 'abandoned' | 'cancelled';
 export type Order = {
@@ -66,14 +53,6 @@ export type StoreData = {
   activity: Activity[];
 };
 
-function dataFilePath(): string {
-  if (process.env.STORE_DATA_FILE) return process.env.STORE_DATA_FILE;
-  // src/ in dev (tsx), dist/ after build — data/ sits at the project root.
-  const here = __dirname;
-  return path.join(here, '..', 'data', 'store.json');
-}
-
-const now = () => new Date().toISOString();
 const hoursAgo = (h: number) => new Date(Date.now() - h * 60 * 60 * 1000).toISOString();
 
 /** Seed data — clearly demo rows from the demo abaya store, so the panel
@@ -126,133 +105,5 @@ export function seedStore(): StoreData {
       { ts: hoursAgo(23), type: 'order', detail: 'Order ord-seed-02 — Embroidered Abaya (S) — 780 SAR — Layla, Jeddah' },
       { ts: hoursAgo(25), type: 'order', detail: 'Order ord-seed-01 — Classic Black Abaya (M) — 620 SAR — Sara, Riyadh' },
     ],
-  };
-}
-
-let data: StoreData | null = null;
-
-export function loadStore(): StoreData {
-  if (data) return data;
-  const file = dataFilePath();
-  try {
-    if (fs.existsSync(file)) {
-      data = JSON.parse(fs.readFileSync(file, 'utf-8')) as StoreData;
-      return data;
-    }
-  } catch (err) {
-    console.warn('[store] Could not read store file, re-seeding:', err);
-  }
-  data = seedStore();
-  saveStore();
-  return data;
-}
-
-export function saveStore(): void {
-  if (!data) return;
-  const file = dataFilePath();
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  fs.writeFileSync(file, JSON.stringify(data, null, 2), 'utf-8');
-}
-
-export function recordActivity(type: string, detail: string): void {
-  const s = loadStore();
-  s.activity.unshift({ ts: now(), type, detail });
-  if (s.activity.length > 200) s.activity.length = 200;
-  saveStore();
-}
-
-export function recordComment(rec: CommentRecord): boolean {
-  const s = loadStore();
-  if (s.comments.some((c) => c.id === rec.id)) return false; // dedup: 1 reply per comment
-  s.comments.push(rec);
-  recordActivity('comment', `${rec.username} asked ${rec.intent} → public + private reply sent`);
-  saveStore();
-  return true;
-}
-
-export function recordDm(sender: string, username = ''): boolean {
-  const s = loadStore();
-  const existing = s.dms.find((d) => d.sender === sender);
-  if (existing) {
-    existing.lastMessageAt = now();
-    saveStore();
-    return false;
-  }
-  s.dms.push({ sender, username, startedAt: now(), lastMessageAt: now() });
-  recordActivity('dm', `New DM started from ${username || sender}`);
-  saveStore();
-  return true;
-}
-
-export function recordOrder(order: Omit<Order, 'id' | 'createdAt'>): Order {
-  const s = loadStore();
-  const full: Order = { ...order, id: `ord-${Date.now().toString(36)}`, createdAt: now() };
-  s.orders.push(full);
-  recordActivity('order', `Order ${full.id} — ${full.productName} (${full.size}) — ${full.priceSar} SAR — ${full.name}, ${full.city}`);
-  saveStore();
-  return full;
-}
-
-/** Change an order's status in the JSON log. Returns false if unknown. */
-export function updateOrderStatus(id: string, status: OrderStatus): boolean {
-  const s = loadStore();
-  const order = s.orders.find((o) => o.id === id);
-  if (!order) return false;
-  order.status = status;
-  recordActivity('order', `Order ${id} status → ${status}`);
-  saveStore();
-  return true;
-}
-
-/** Change order fields (size/city/phone/product/payment) in the JSON log. */
-export function updateOrderFields(id: string, fields: Partial<Pick<Order, 'size' | 'city' | 'phone' | 'productId' | 'productName' | 'priceSar' | 'payment' | 'customer' | 'name'>>): boolean {
-  const s = loadStore();
-  const order = s.orders.find((o) => o.id === id);
-  if (!order) return false;
-  Object.assign(order, fields);
-  recordActivity('order', `Order ${id} updated (${Object.keys(fields).join(', ')})`);
-  saveStore();
-  return true;
-}
-
-export function recordHuman(item: Omit<HumanItem, 'id' | 'createdAt' | 'status'>): HumanItem {
-  const s = loadStore();
-  const full: HumanItem = { ...item, id: `hq-${Date.now().toString(36)}`, createdAt: now(), status: 'open' };
-  s.humanQueue.push(full);
-  recordActivity('human', `${item.reason} from ${item.username} → flagged for human (open)`);
-  saveStore();
-  return full;
-}
-
-export type Stats = {
-  commentsHandled: number;
-  dmsStarted: number;
-  ordersTaken: number;
-  totalValueSar: number;
-  funnel: { comments: number; dms: number; orders: number; dmRate: number; orderRate: number };
-  openHuman: number;
-};
-
-export function getStats(): Stats {
-  const s = loadStore();
-  const ordersTaken = s.orders.filter((o) => o.status !== 'cancelled').length;
-  const totalValueSar = s.orders
-    .filter((o) => o.status !== 'cancelled')
-    .reduce((sum, o) => sum + o.priceSar, 0);
-  const comments = s.comments.length;
-  const dms = s.dms.length;
-  return {
-    commentsHandled: comments,
-    dmsStarted: dms,
-    ordersTaken,
-    totalValueSar,
-    funnel: {
-      comments,
-      dms,
-      orders: ordersTaken,
-      dmRate: comments ? Math.round((dms / comments) * 100) : 0,
-      orderRate: dms ? Math.round((ordersTaken / dms) * 100) : 0,
-    },
-    openHuman: s.humanQueue.filter((h) => h.status === 'open').length,
   };
 }
