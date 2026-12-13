@@ -114,6 +114,8 @@ See [DEPLOY.md](DEPLOY.md) for the exact GitHub push + Render steps. **Do not de
 
 ## Code layout
 
+> **Start with [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)**: the diagram of one message, the folder map, and "where to change what". Every customer-facing sentence lives in `src/agent/messages.ts`; store setups / demos live in `stores/` (see `stores/README.md`).
+
 ```
 src/
   index.ts              bootstrap only: config check, DB, routes, background jobs

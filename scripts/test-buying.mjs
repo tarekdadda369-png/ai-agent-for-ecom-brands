@@ -161,7 +161,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
   detached: true,
   env: {
     ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET,
-    VERIFY_TOKEN, LOG_ONLY: 'true',
+    VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500',
     OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
     LLM_BASE_URL: STUB_BASE, LLM_API_KEY: 'test-key',
     LLM_MODEL: 'qwen/qwen3.8-omni-flash', LLM_TRANSCRIBE_MODEL: 'qwen/qwen3.8-omni-flash',
@@ -259,7 +259,7 @@ try {
   check('5. Saudi national number accepted -> asks for city', replies.join('\n').includes('Which city'));
   await dm('buy-phone-1', 'Riyadh');
   replies = await dm('buy-phone-1', 'M');
-  check('6. order placed after valid phone', replies.join('\n').includes('تم استلام طلبك'));
+  check('6. order placed after valid phone', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   let orders = await ordersFor('buy-phone-1');
   check('7. order stored with normalized phone +966501234567, status new',
     orders.length === 1 && orders[0].phone === '+966501234567' && orders[0].status === 'new');
@@ -273,7 +273,7 @@ try {
   await dm('buy-phone-2', '+966500000001');
   await dm('buy-phone-2', 'Jeddah');
   replies = await dm('buy-phone-2', 'L');
-  check('9. order placed after a valid +966 number', replies.join('\n').includes('تم استلام طلبك'));
+  check('9. order placed after a valid +966 number', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-phone-2');
   check('10. +966 number stored normalized', orders.length === 1 && orders[0].phone === '+966500000001');
 
@@ -317,12 +317,12 @@ try {
   check('21. cancel mid-order drops the draft', draftFor('buy-cancel-1') === null);
   replies = await dm('buy-cancel-1', 'M');
   check('22. after mid-order cancel, the order does not continue',
-    !replies.join('\n').includes('تم استلام طلبك'));
+    !/تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-cancel-1');
   check('23. no order saved for the cancelled mid-order', orders.length === 0);
 
   replies = await runOrder('buy-cancel-2', { name: 'Sara Test', phone: '+966500000002', city: 'Riyadh', size: 'M' });
-  check('24. saved order placed', replies.join('\n').includes('تم استلام طلبك'));
+  check('24. saved order placed', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   replies = await dm('buy-cancel-2', 'cancel my order');
   check('25. cancel saved new order confirms', /cancelled|إلغاء/i.test(replies.join('\n')));
   orders = await ordersFor('buy-cancel-2');
@@ -359,7 +359,7 @@ try {
   check('34. change city mid-order: city updated, size question re-asked',
     /What size|المقاس/i.test(replies.join('\n')));
   replies = await dm('buy-change-1', 'M');
-  check('35. order completes after the mid-order change', replies.join('\n').includes('تم استلام طلبك'));
+  check('35. order completes after the mid-order change', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-change-1');
   check('36. saved order has the changed city Jeddah', orders.length === 1 && orders[0].city === 'Jeddah');
 
@@ -385,7 +385,7 @@ try {
   orders = await ordersFor('buy-stock-1');
   check('42. no order placed for the out-of-stock size', orders.length === 0);
   replies = await dm('buy-stock-1', 'M');
-  check('43. another size completes the order', replies.join('\n').includes('تم استلام طلبك'));
+  check('43. another size completes the order', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-stock-1');
   check('44. order placed with size M', orders.length === 1 && orders[0].size === 'M');
 
@@ -401,9 +401,9 @@ try {
 
   // --- 5. Multi-order / duplicate / velocity / gift / refused -----------------
   replies = await runOrder('buy-multi-1', { name: 'Sara Test', phone: '+966500000022', city: 'Riyadh', size: 'M' });
-  check('47. multi-order: first order placed (confirmation reply)', replies.join('\n').includes('تم استلام طلبك'));
+  check('47. multi-order: first order placed (confirmation reply)', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   replies = await runOrder('buy-multi-1', { productText: 'I want to order the embroidered abaya', name: 'Sara Test', phone: '+966500000022', city: 'Riyadh', size: 'S' });
-  check('48. multi-order: second order placed (confirmation reply)', replies.join('\n').includes('تم استلام طلبك'));
+  check('48. multi-order: second order placed (confirmation reply)', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-multi-1');
   check('49. multi-order: two orders, different products',
     orders.length === 2 && new Set(orders.map((o) => o.productId)).size === 2);
@@ -421,7 +421,7 @@ try {
   replies = await runOrder('buy-dup-1', { name: 'Sara Test', phone: '+966500000023', city: 'Riyadh', size: 'M' });
   check('54. duplicate: third flow asks again', /twice|مرتين|already ordered|duplicate/i.test(replies.join('\n')));
   replies = await dm('buy-dup-1', 'yes');
-  check('55. duplicate: "yes" confirms the second order', replies.join('\n').includes('تم استلام طلبك'));
+  check('55. duplicate: "yes" confirms the second order', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-dup-1');
   check('56. duplicate: two orders after "yes", second is needs_review (velocity)',
     orders.length === 2 && orders.some((o) => o.status === 'needs_review'));
@@ -526,7 +526,7 @@ try {
     draftFor('buy-aband-1') === null);
   replies = await dm('buy-aband-1', '+966500000051');
   check('86. abandoned: after close, the order does not continue',
-    !replies.join('\n').includes('Which city') && !replies.join('\n').includes('تم استلام طلبك'));
+    !replies.join('\n').includes('Which city') && !/تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
 
   // --- 5. Order via photo (vision) and via voice note --------------------------------------
   replies = await dmAttach('buy-photo-1', [{ type: 'image', payload: { url: `${STUB_BASE}/fake-image.jpg` } }]);
@@ -541,7 +541,7 @@ try {
   await dm('buy-photo-1', '+966500000061');
   await dm('buy-photo-1', 'Riyadh');
   replies = await dm('buy-photo-1', 'M');
-  check('90. photo order: order completes', replies.join('\n').includes('تم استلام طلبك'));
+  check('90. photo order: order completes', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-photo-1');
   check('91. photo order: the ordered product is the one from the photo',
     orders.length === 1 && orders[0].productId === 'abaya-classic-black');
@@ -553,7 +553,7 @@ try {
   await dm('buy-voice-1', '+966500000062');
   await dm('buy-voice-1', 'Riyadh');
   replies = await dm('buy-voice-1', 'M');
-  check('93. voice order: order completes', replies.join('\n').includes('تم استلام طلبك'));
+  check('93. voice order: order completes', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-voice-1');
   check('94. voice order: the ordered product is the Classic Black Abaya',
     orders.length === 1 && orders[0].productId === 'abaya-classic-black');
@@ -567,7 +567,7 @@ try {
   await dm('buy-prod-1', '+966500000063');
   await dm('buy-prod-1', 'Riyadh');
   replies = await dm('buy-prod-1', 'S');
-  check('96. change product mid-order: order completes', replies.join('\n').includes('تم استلام طلبك'));
+  check('96. change product mid-order: order completes', /تم استلام طلبك|Order received|Commande reçue/.test(replies.join('\n')));
   orders = await ordersFor('buy-prod-1');
   check('97. change product mid-order: the ordered product is the Embroidered Abaya',
     orders.length === 1 && /Embroidered/i.test(orders[0].productName ?? ''));

@@ -5,7 +5,7 @@
     "express": "^4.21.2",
     "ioredis": "^6.1.1"
   },
-  "description": "Instagram Comment \u2192 DM \u2192 Buy sales system v2 in TypeScript \u2014 webhook + SQLite storage, per-store login, Meta OAuth, agent controls, and the React dashboard panel served from the same server. Dry-run by default.",
+  "description": "Instagram Comment → DM → Buy sales system v2 in TypeScript — webhook + SQLite storage, per-store login, Meta OAuth, agent controls, and the React dashboard panel served from the same server. Dry-run by default.",
   "devDependencies": {
     "@types/express": "^4.17.21",
     "@types/node": "^22.10.2",
@@ -23,7 +23,7 @@
     "build:all": "npm run build && npm --prefix frontend install && npm --prefix frontend run build && sh scripts/install-litestream.sh",
     "dev": "tsx src/index.ts",
     "start": "sh scripts/start.sh",
-    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying && npm run test:democlear",
+    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying && npm run test:democlear && npm run test:realchat",
     "test:buying": "node scripts/test-buying.mjs",
     "test:democlear": "node scripts/test-demo-clear.mjs",
     "test:funnel": "node scripts/test-funnel.mjs",
@@ -31,7 +31,8 @@
     "test:llm": "node scripts/test-llm.mjs",
     "test:webhooks": "node scripts/test-webhooks.mjs",
     "test:v2": "node scripts/test-v2-api.mjs",
-    "start:node": "node dist/index.js"
+    "start:node": "node dist/index.js",
+    "test:realchat": "node scripts/test-real-chat.mjs"
   },
   "type": "module",
   "version": "2.0.0"

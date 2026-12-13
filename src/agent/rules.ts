@@ -3,17 +3,20 @@
  *
  * Pipeline for one customer message (ruleBasedReply):
  *   1. bare follow-up ("??")            → re-answer the last real question
- *   2. intercepts (never swallowed as a name/phone/city):
+ *   2. pending yes/no ("cancel your order?") → act on the answer
+ *   3. intercepts (never swallowed as a name/phone/city):
  *      cancel · change · order status · refused delivery · discount ·
  *      returns · refund/complaint      → answer or hand to a human
- *   3. "I want to order"                → start the order state machine
- *   4. order state machine              → name → phone → city → size → done
- *   5. info (price / size / stock / delivery) and greetings
- *   6. null                             → the caller asks the LLM
+ *   4. "I want to order"                → start the order state machine
+ *   5. order state machine              → name → phone → city → size → done
+ *   6. thanks / done after an order, info (price/size/stock/delivery), greetings
+ *   7. null                             → the caller asks the LLM
  *
- * Order state lives in the context store (survives restarts). Every fact
- * (products, delivery, payment, country, currency) comes from the DB via
- * catalog.ts / store-profile.ts — nothing store-specific is hard-coded.
+ * WHAT the agent says lives in messages.ts (one file, 3 languages);
+ * this file only decides WHICH message to send. Every reply is in the
+ * customer's language (lang.ts). Order state lives in the context store
+ * (survives restarts). Every fact (products, delivery, payment, country,
+ * currency) comes from the DB via catalog.ts / store-profile.ts.
  * Safety rules: never promise a refund or discount, a customer can only
  * touch their own orders, suspicious orders go to review, not shipping.
  */
@@ -23,16 +26,15 @@ import {
   updateOrderFields, updateOrderStatus, type MessageRow, type OrderRow,
 } from '../db.js';
 import type { OrderDraft } from '../context-store.js';
-import { availableSizes, findProduct, formatProduct, getProducts, listProductsText, type Product } from '../core/catalog.js';
+import {
+  availableSizes, findProduct, formatProduct, getProducts, listProductsText, normalizeText, priceText, productName, type Product,
+} from '../core/catalog.js';
 import { ctx } from '../core/context.js';
 import { validatePhone } from '../core/countries.js';
 import { flagHuman } from '../core/human.js';
 import { getStoreProfile } from '../core/store-profile.js';
-
-function cityQuestion(): string {
-  const c = getStoreProfile().country;
-  return `ما هي المدينة؟ (مثال: ${c.cities.join(' / ')})\nWhich city? (e.g. ${c.cities.join(' / ')})`;
-}
+import { resolveLang, type Lang } from './lang.js';
+import { msg, NO_WORDS, YES_WORDS } from './messages.js';
 
 async function loadDraft(sender: string): Promise<OrderDraft> {
   return (await ctx().getOrderDraft(sender)) ?? { stage: 'idle', updatedAt: new Date().toISOString() };
@@ -45,7 +47,10 @@ async function dropDraft(sender: string): Promise<void> {
   await ctx().deleteOrderDraft(sender);
 }
 
-const FAKE_NAMES = new Set(['test', 'testing', 'aaa', 'aaaa', 'xxx', 'xxxx', 'asdf', 'qwerty', 'test test', 'abc', 'abcd', 'name', 'no name', 'unknown']);
+const FAKE_NAMES = new Set([
+  'test', 'testing', 'aaa', 'aaaa', 'xxx', 'xxxx', 'asdf', 'qwerty', 'test test', 'abc', 'abcd', 'name', 'no name', 'unknown',
+  'ok', 'okay', 'done', 'yes', 'no', 'merci', 'thanks', 'oui', 'non',
+]);
 
 /** Nonsense-name check: rejects "test", "aaa", single letters,
  *  emoji-only names and anything with no letters at all. */
@@ -54,65 +59,73 @@ export function isFakeName(name: string): boolean {
   if (t.length < 2) return true;
   if (FAKE_NAMES.has(t.toLowerCase())) return true;
   if (/^(.)\1+$/i.test(t)) return true;
-  if (!/[A-Za-z\u0600-\u06FF]/.test(t)) return true;
+  if (!/[A-Za-zÀ-ſ؀-ۿ]/.test(t)) return true;
   return false;
 }
 
 // ---------------------------------------------------------------------------
-// Reply logic — rule-based first (deterministic, works without a key).
-// Never invents prices: every price/size/stock answer comes from products.json.
+// Keyword lists — how the agent recognises what the customer wants.
+// Add a word here (any language / dialect) and the matching rule fires.
 // ---------------------------------------------------------------------------
-export const REFUND_WORDS = ['refund', 'استرجاع', 'ارجاع', 'إرجاع', 'complaint', 'شكوى', 'broken', 'wrong item', 'خطأ', 'damaged', 'تالف'];
-const PRICE_WORDS = ['price', 'بكام', 'كم السعر', 'السعر', 'how much', 'how much is it', 'what is the price', 'whats the price', 'what’s the price', 'cost', 'ثمن', 'شحال', 'combien', 'ça coûte', 'ca coute', 'prix', 'le prix', 'بكم'];
-const SIZE_WORDS = ['size', 'sizes', 'مقاس', 'مقاسات', 'taille', 'les tailles'];
-const STOCK_WORDS = ['stock', 'available', 'متوفر', 'متوفرة', 'موجود', 'dispo', 'still available'];
-const DELIVERY_WORDS = ['delivery', 'shipping', 'توصيل', 'شحن', 'livraison', 'توصيل', 'how long'];
-const ORDER_WORDS = ['order', 'اطلب', 'أطلب', 'اريد', 'أريد', 'i want', 'buy', 'شراء', 'احجز', 'order it'];
+export const REFUND_WORDS = ['refund', 'rembours', 'استرجاع', 'ارجاع', 'إرجاع', 'complaint', 'plainte', 'شكوى', 'broken', 'wrong item', 'خطأ', 'damaged', 'abîmé', 'abime', 'تالف'];
+const PRICE_WORDS = ['price', 'how much', 'cost', 'prix', 'combien', 'ça coûte', 'ca coute', 'tarif', 'بكام', 'كم السعر', 'السعر', 'سعر', 'ثمن', 'الثمن', 'شحال', 'بشحال', 'شكد', 'بكم', 'قديش', 'بقداش', 'قداش', 'chhal', 'ch7al', 'bch7al', 'cha7al', '9adach', 'kadach', 'bkam', 'bikam'];
+const SIZE_WORDS = ['size', 'sizes', 'taille', 'tailles', 'مقاس', 'مقاسات', 'قياس', 'قياسات', 'pointure'];
+const STOCK_WORDS = ['stock', 'available', 'dispo', 'disponible', 'still available', 'متوفر', 'متوفرة', 'موجود', 'كاين', 'kayn', 'kayen'];
+const DELIVERY_WORDS = ['delivery', 'shipping', 'how long', 'livraison', 'livrez', 'expédition', 'توصيل', 'التوصيل', 'شحن', 'twsil', 'tawsil'];
+const ORDER_WORDS = ['order', 'commander', 'je veux', 'je voudrais', 'اطلب', 'أطلب', 'اريد', 'أريد', 'i want', 'buy', 'شراء', 'احجز', 'order it', 'بغيت', 'نحب', 'nheb', 'n7eb', 'bghit', 'نطلب', 'ابغى', 'أبغى'];
+const GREETINGS = ['hi', 'hello', 'hey', 'salam', 'slm', 'salut', 'bonjour', 'bonsoir', 'coucou', 'cc', 'wesh', 'good morning', 'good evening', 'سلام', 'السلام عليكم', 'مرحبا', 'أهلا', 'اهلا', 'هلا', 'صباح الخير', 'مساء الخير'];
+const THANKS_RE = /^(thanks?|thank you|thx|merci( beaucoup)?|ok(ay)?|d'?accord|done|top|parfait|super|great|perfect|cool|شكرا|شكراً|مشكور|تمام|تم|مرسي|يعطيك العافية|بارك الله فيك|saha|sahit|choukran|chokran|shukran|mrc)[\s!.🙏❤️🤍👍😊]*$/i;
+
+const CHANGE_VERBS = ['change', 'modify', 'update', 'switch', 'changer', 'modifier', 'غيّر', 'غير', 'بدّل', 'بدل', 'تغيير', 'بدلي', 'بدلو'];
+const REFUSED_WORDS = ['refused', 'refuse the delivery', 'refuse delivery', "didn't accept", 'did not accept', "won't accept", 'refusé', 'رفضت', 'ما استلمت', 'لم استلم', 'لم أستلم', 'رفض الاستلام'];
+const DISCOUNT_WORDS = ['discount', 'cheaper', 'lower price', 'negotiat', 'promo', 'remise', 'réduction', 'reduction', 'moins cher', 'خصم', 'تخفيض', 'أرخص', 'ارخص', 'سعر أقل', 'سعر اقل'];
+const RETURN_WORDS = ['return', 'exchange', 'échange', 'echange', 'retour', 'استبدال', 'تبديل', 'ارجاع', 'إرجاع'];
+
+/** Cancel in any form, including typos: cancel, cancle, annule, annuler,
+ *  إلغاء / الغي / نلغي, كنسل (Gulf), nlghi (Darija). */
+const CANCEL_LATIN_RE = /\b(cancel\w*|cancl\w*|cansel\w*|cancle\w*|kansel\w*|annul\w*|anule\w*|anull\w*|nlghi\w*|lghi\w*)\b/i;
+const CANCEL_ARABIC_RE = /(^|[\s,.!?؟،و])(الغ|نلغ|تلغ|يلغ|كنسل|ابطل الطلب|بطلت الطلب)/;
+function hasCancelWord(text: string): boolean {
+  return CANCEL_LATIN_RE.test(text) || CANCEL_ARABIC_RE.test(normalizeText(text));
+}
+
+/** A clear cancel COMMAND: the whole message is the cancel request
+ *  ("please cancel my order", "annuler", "إلغاء طلبي"). Strong enough to
+ *  cancel a saved order at once. Anything looser asks "are you sure?". */
+const CANCEL_COMMAND_RE = /^(?:(?:please|pls|من فضلك|لو سمحت|i want to|i'd like to|i would like to|أريد|اريد|je veux|je voudrais|svp)\s+)?(?:cancel(?:led)?|annuler|إلغاء|الغي|الغاء)(?:\s+(?:my|the|this|that|it|order|طلب|طلبي|الطلب|commande|ma|mon|la|le|please|svp|من فضلك))*\s*[.!؟?]*$/i;
 
 export function isArabic(text: string): boolean {
-  return /[\u0600-\u06FF]/.test(text);
+  return /[؀-ۿ]/.test(text);
 }
 
-export function humanHandoffReply(ar: boolean): string {
-  return ar
-    ? 'شكراً لتواصلك — سأحوّل طلبك لفريقنا وسيرد عليك شخص من المتجر قريباً. 🙏\nThank you — I’ve flagged this for our team and a human from the store will reply shortly.'
-    : 'Thank you — I’ve flagged this for our team and a human from the store will reply shortly. 🙏\nشكراً لتواصلك — سأحوّل طلبك لفريقنا وسيرد عليك شخص من المتجر قريباً.';
+export function humanHandoffReply(lang: Lang): string {
+  return msg.handoff(lang);
 }
+
+const has = (t: string, words: string[]) => words.some((w) => t.includes(w));
 
 /** Pure informational answers (price/size/stock/delivery) — no order
  *  state, no side effects. Used by ruleBasedReply and by the "??"
  *  follow-up, which re-answers the customer's last real question. */
-export function infoReply(text: string): string | null {
+export function infoReply(text: string, lang: Lang): string | null {
   const t = text.toLowerCase().trim();
   const product = findProduct(text);
-  if (product && (PRICE_WORDS.some((w) => t.includes(w)) || SIZE_WORDS.some((w) => t.includes(w)) || STOCK_WORDS.some((w) => t.includes(w)))) {
-    return `${formatProduct(product)}\n\nللطلب أرسل: "أريد الطلب".\nTo order, send: "I want to order".`;
-  }
-  if (PRICE_WORDS.some((w) => t.includes(w)) || SIZE_WORDS.some((w) => t.includes(w)) || STOCK_WORDS.some((w) => t.includes(w))) {
-    return [
-      'أهلاً! هذه منتجاتنا:',
-      'Hello! Here are our products:',
-      listProductsText(),
-      '',
-      'أخبرني باسم المنتج وسأعطيك السعر والمقاسات المتوفرة والتوصيل.',
-      'Tell me the product name and I’ll give you the price, available sizes and delivery.',
-    ].join('\n');
-  }
-  if (DELIVERY_WORDS.some((w) => t.includes(w))) {
+  const asksInfo = has(t, PRICE_WORDS) || has(t, SIZE_WORDS) || has(t, STOCK_WORDS);
+  if (product && asksInfo) return `${formatProduct(product, lang)}\n\n${msg.howToOrder(lang)}`;
+  if (asksInfo) return msg.catalog(lang, listProductsText(lang));
+  if (has(t, DELIVERY_WORDS)) {
     const profile = getStoreProfile();
     if (!profile.delivery) return null; // not filled in the panel — let the LLM / a human answer
-    return [`التوصيل / Delivery:`, profile.delivery, `الدفع / Payment: ${profile.payment.join(' · ')}`].join('\n');
+    return `${msg.label.delivery(lang)}: ${profile.delivery}\n${msg.label.payment(lang)}: ${profile.payment.join(' · ')}`;
   }
   return null;
 }
 
-/** A bare follow-up ("??", "؟؟", "and?") means "what about my question?" —
- *  its meaning depends on context: re-answer the customer's most recent
- *  real question from conversation history (price/size/delivery). Runs
- *  BEFORE the order state machine so a confused "??" mid-order is never
- *  saved as a name/phone/city. Returns null when there is no earlier
- *  informational question to re-answer. */
-function historyFollowUpReply(sender: string, text: string): string | null {
+/** A bare follow-up ("??", "؟؟") means "what about my question?" —
+ *  re-answer the customer's most recent real question from history.
+ *  Runs BEFORE the order state machine so a confused "??" mid-order is
+ *  never saved as a name/phone/city. Null when there is nothing to re-answer. */
+function historyFollowUpReply(sender: string, text: string, lang: Lang): string | null {
   const t = text.trim();
   if (!/^[\?؟!\.\s]{1,5}$/.test(t)) return null;
   let rows: MessageRow[];
@@ -126,23 +139,11 @@ function historyFollowUpReply(sender: string, text: string): string | null {
     if (row.direction !== 'inbound' || !row.text) continue;
     const prior = row.text.trim();
     if (prior === t) continue; // the "??" itself (just stored), or an earlier one
-    const candidate = prior.replace(/^\[(voice|photo)\]\s*/, '');
-    const answer = infoReply(candidate);
+    const answer = infoReply(prior.replace(/^\[(voice|photo)\]\s*/, ''), lang);
     if (answer) return answer;
   }
   return null;
 }
-
-// --- Buying-from-chat intercepts ------------------------------------------
-// These run BEFORE the order state machine, so a cancel / change /
-// question never gets swallowed as a name, phone or city. Every handler
-// returns null when it does not apply.
-const CANCEL_WORDS = ['cancel', 'annuler', 'إلغاء', 'الغي', 'الغاء', 'cancel my order', 'cancel the order', 'cancel order'];
-const CHANGE_VERBS = ['change', 'modify', 'update', 'switch', 'غيّر', 'غير', 'بدّل', 'بدل', 'تغيير'];
-const REFUSED_WORDS = ['refused', 'refuse the delivery', 'refuse delivery', "didn't accept", 'did not accept', "won't accept", 'رفضت', 'ما استلمت', 'لم استلم', 'لم أستلم', 'رفض الاستلام'];
-const DISCOUNT_WORDS = ['discount', 'cheaper', 'lower price', 'negotiat', 'promo', 'خصم', 'تخفيض', 'أرخص', 'سعر أقل', 'سعر اقل'];
-const RETURN_WORDS = ['return', 'exchange', 'استبدال', 'تبديل', 'ارجاع', 'إرجاع'];
-
 
 /** "cancel order 5" / "cancel Ahmed's order" / "change the order of X" —
  *  ISOLATION: a customer must never control another customer's order. */
@@ -150,33 +151,8 @@ function looksLikeOtherOrder(t: string): boolean {
   return /\border\s*#?\s*\d+\b/.test(t) || /\b(order of|order for)\b/.test(t) || /'s order\b/.test(t);
 }
 
-function isolationReply(ar: boolean): string {
-  return ar
-    ? 'عذراً، لا أستطيع تغيير إلا طلباتك أنت. إذا أردت إلغاء طلبك اكتب "إلغاء طلبي".\nSorry — I can only change your own orders. To cancel your order write "cancel my order".'
-    : 'Sorry — I can only change your own orders. To cancel your order write "cancel my order".\nعذراً، لا أستطيع تغيير إلا طلباتك أنت.';
-}
-
-function alreadyOnItsWayReply(ar: boolean): string {
-  return ar
-    ? 'طلبك في الطريق بالفعل ولا يمكن إلغاؤه أو تغييره الآن. يمكنك طلب الإرجاع عند الاستلام، أو سأحوّل طلبك لفريقنا للمساعدة.\nYour order is already on its way and cannot be cancelled or changed now. You can request a return on delivery, or I can pass this to our team.'
-    : 'Your order is already on its way and cannot be cancelled or changed now. You can request a return on delivery, or I can pass this to our team.\nطلبك في الطريق بالفعل ولا يمكن إلغاؤه أو تغييره الآن.';
-}
-
-function invalidPhoneReply(ar: boolean, reason: string): string {
-  return ar
-    ? `رقم الجوال غير صحيح (${reason}). من فضلك أرسل رقماً حقيقياً مع رمز الدولة (مثال: ‎+${getStoreProfile().country.dial} …).\nThat phone number doesn’t look right (${reason}). Please send a real number with the country code (e.g. +${getStoreProfile().country.dial} …).`
-    : `That phone number doesn’t look right (${reason}). Please send a real number with the country code (e.g. +${getStoreProfile().country.dial} …).\nرقم الجوال غير صحيح — أرسل رقماً حقيقياً مع رمز الدولة.`;
-}
-
-function paymentListReply(ar: boolean): string {
-  const methods = getStoreProfile().payment.join(', ');
-  return ar
-    ? `طرق الدفع المتاحة: ${methods}. أي طريقة تريد؟\nAvailable payment methods: ${methods}. Which one would you like?`
-    : `Available payment methods: ${methods}. Which one would you like?\nطرق الدفع المتاحة: ${methods}.`;
-}
-
 const PAYMENT_ALIASES: Record<string, string[]> = {
-  cod: ['cod', 'cash on delivery', 'cash', 'الدفع عند الاستلام'],
+  cod: ['cod', 'cash on delivery', 'cash', 'الدفع عند الاستلام', 'à la livraison', 'a la livraison'],
   mada: ['mada', 'مدى'],
   visa: ['visa'],
   mastercard: ['mastercard', 'master card'],
@@ -184,6 +160,7 @@ const PAYMENT_ALIASES: Record<string, string[]> = {
   cih: ['cih'],
   attijari: ['attijari'],
   'cash plus': ['cash plus'],
+  ccp: ['ccp', 'baridimob', 'baridi mob', 'بريدي موب'],
 };
 
 /** Match a payment method the store actually offers (Store info → payment). */
@@ -200,9 +177,9 @@ function matchPaymentMethod(text: string): string | null {
   return null;
 }
 
-/** The value after "to" / "إلى" / ":" — "change city to Jeddah" → "Jeddah". */
+/** The value after "to" / "إلى" / ":" / "à" — "change city to Jeddah" → "Jeddah". */
 function extractValueAfter(text: string): string | null {
-  const m = text.match(/(?:\bto\b|إلى|:)\s*(.+)$/i);
+  const m = text.match(/(?:\bto\b|\bà\b|\bpar\b|إلى|الى|:)\s*(.+)$/i);
   const v = m?.[1]?.trim().replace(/[?.!]+$/, '');
   return v || null;
 }
@@ -215,6 +192,17 @@ function extractSize(text: string): string | null {
 function extractPhoneToken(text: string): string | null {
   const m = text.match(/\+?[\d][\d\s\-().]{7,}/);
   return m ? m[0].trim() : null;
+}
+
+function tokensOf(t: string): string[] {
+  return t.toLowerCase().split(/[\s,!.؟?]+/).filter(Boolean);
+}
+function saidYes(t: string): boolean {
+  const tok = tokensOf(t);
+  return tok.some((x) => YES_WORDS.includes(x)) && !tok.some((x) => NO_WORDS.includes(x));
+}
+function saidNo(t: string): boolean {
+  return tokensOf(t).some((x) => NO_WORDS.includes(x));
 }
 
 /** The product the customer last asked about by photo (vision), so
@@ -233,86 +221,143 @@ export async function rememberLastProduct(sender: string, productId: string): Pr
   }
 }
 
+function cityQuestion(lang: Lang): string {
+  return msg.askCity(lang, getStoreProfile().country.cities.join(' / '));
+}
+
+function sizeQuestion(p: Product | undefined, lang: Lang): string {
+  return msg.askSize(lang, p ? availableSizes(p).join(', ') : 'S, M, L, XL, XXL');
+}
+
 /** The next question for an in-progress order (used after a mid-order
- *  change, so the customer is never left hanging). */
-function pendingQuestion(draft: OrderDraft, ar: boolean): string {
+ *  change or a shared post, so the customer is never left hanging). */
+export function pendingQuestion(draft: OrderDraft, lang: Lang): string {
   const p = getProducts().find((x) => x.id === draft.productId);
-  if (draft.stage === 'awaiting_name') return 'ما هو الاسم الكامل؟\nWhat is your full name?';
-  if (draft.stage === 'awaiting_phone') return 'ما هو رقم الجوال؟\nWhat is your phone number?';
-  if (draft.stage === 'awaiting_city') return cityQuestion();
-  if (draft.stage === 'awaiting_size') {
-    const sizes = p ? availableSizes(p).join(', ') : 'S, M, L, XL, XXL';
-    return `ما هو المقاس؟ المتاح: ${sizes}\nWhat size? Available: ${sizes}`;
-  }
-  if (draft.stage === 'awaiting_duplicate_confirm') return duplicateQuestion(draft, ar);
+  if (draft.stage === 'awaiting_name') return msg.askName(lang);
+  if (draft.stage === 'awaiting_phone') return msg.askPhoneAgain(lang);
+  if (draft.stage === 'awaiting_city') return cityQuestion(lang);
+  if (draft.stage === 'awaiting_size') return sizeQuestion(p, lang);
+  if (draft.stage === 'awaiting_duplicate_confirm') return duplicateQuestion(draft, lang);
   return '';
 }
 
-function duplicateQuestion(draft: OrderDraft, ar: boolean): string {
-  const p = getProducts().find((x) => x.id === draft.productId);
-  return ar
-    ? `لاحظت أنك طلبت ${p ? p.name_ar : 'هذا المنتج'} (${draft.size ?? ''}) قبل قليل. هل طلبت مرتين بالخطأ؟ أجب "نعم" لتأكيد الطلب الثاني، أو "لا" لإلغائه.\nIt looks like you already ordered this (${p ? p.name_en : 'this product'}, size ${draft.size ?? ''}) a short while ago. Did you order twice by mistake? Reply "yes" to confirm the second order, or "no" to cancel it.`
-    : `It looks like you already ordered this (${p ? p.name_en : 'this product'}, size ${draft.size ?? ''}) a short while ago. Did you order twice by mistake? Reply "yes" to confirm the second order, or "no" to cancel it.\nلاحظت أنك طلبت هذا المنتج قبل قليل — هل طلبت مرتين بالخطأ؟ أجب "نعم" لتأكيد الطلب الثاني، أو "لا" لإلغائه.`;
+/** The next question of the customer's in-progress order, or null when
+ *  no order is being placed. Used by the DM pipeline (shared posts). */
+export async function pendingQuestionFor(sender: string, lang: Lang): Promise<string | null> {
+  const draft = await loadDraft(sender);
+  return draft.stage === 'idle' ? null : pendingQuestion(draft, lang) || null;
 }
 
-/** A cancel COMMAND: the message consists of a cancel word (optionally
- *  preceded by "please" / "I want to" and followed by "my order" etc.).
- *  A plain substring match would misfire on a real name — "Sara Cancel"
- *  is a name, not a command. */
-const CANCEL_COMMAND_RE = /^(?:(?:please|من فضلك|لو سمحت|i want to|i'd like to|i would like to|أريد|اريد|je veux|je voudrais)\s+)?(?:cancel(?:led)?|annuler|إلغاء|الغي|الغاء)(?:\s+(?:my|the|this|that|it|order|طلب|طلبي|الطلب|commande|ma|mon|la|le|please|من فضلك))*\s*[.!؟?]*$/i;
+function duplicateQuestion(draft: OrderDraft, lang: Lang): string {
+  const p = getProducts().find((x) => x.id === draft.productId);
+  return msg.duplicateQuestion(lang, p ? productName(p, lang) : '', draft.size ?? '');
+}
 
-/** Cancel words at any stage. Never touches another customer's order. */
-async function handleCancel(sender: string, text: string, draft: OrderDraft): Promise<string | null> {
+/** A saved order's product name in the customer's language. */
+function orderProductName(order: OrderRow, lang: Lang): string {
+  const p = getProducts().find((x) => x.id === order.product_id);
+  return p ? productName(p, lang) : order.product_name ?? '';
+}
+
+/** "oran" → "Oran", "el bayadh" → "El Bayadh" (Latin only; Arabic unchanged). */
+function tidyCity(raw: string): string {
+  return raw.trim().replace(/\s+/g, ' ').replace(/(^|[\s-])([a-zà-ÿ])/g, (_m, sep: string, c: string) => sep + c.toUpperCase());
+}
+
+const withNext = (first: string, draft: OrderDraft, lang: Lang) => [first, pendingQuestion(draft, lang)].filter(Boolean).join('\n');
+
+// ---------------------------------------------------------------------------
+// Cancel — clear commands act at once; anything looser ("i zqnt to annule")
+// asks "are you sure?" first, so a typo never cancels an order by accident
+// and a real cancel is never missed.
+// ---------------------------------------------------------------------------
+const PENDING_CANCEL_TTL_MS = 60 * 60 * 1000;
+const pendingCancelKey = (sender: string) => `pendingcancel:${sender}`;
+
+function cancelOrderNow(sender: string, order: OrderRow, lang: Lang): string {
+  updateOrderStatus(order.id, 'cancelled');
+  console.log(`[cancel] Order ${order.id} for ${sender} cancelled by customer.`);
+  return `${msg.orderCancelled(lang, orderProductName(order, lang))}\n${msg.howToOrder(lang)}`;
+}
+
+async function handleCancel(sender: string, text: string, draft: OrderDraft, lang: Lang): Promise<string | null> {
   const t = text.toLowerCase().trim();
-  if (!CANCEL_WORDS.some((w) => t.includes(w))) return null;
-  const ar = isArabic(text);
-  // "cancel order 5" / "cancel Ahmed's order" — isolation first, even
-  // when the message is not a bare cancel command.
+  if (!hasCancelWord(text)) return null;
+  // "cancel order 5" / "cancel Ahmed's order" — isolation first.
   if (looksLikeOtherOrder(t)) {
     flagHuman(sender, text, 'custom', 'Customer tried to cancel/change an order by number or another name — refused (isolation rule).');
-    return isolationReply(ar);
+    return msg.isolation(lang);
   }
-  if (!CANCEL_COMMAND_RE.test(t)) return null; // e.g. "Sara Cancel" is a name, not a command
+  const clearCommand = CANCEL_COMMAND_RE.test(t);
+  // While we wait for a NAME, only a clear command cancels: "Sara Cancel"
+  // is a name. Elsewhere a short message with a cancel word is a cancel
+  // request; a long one ("can I cancel later if…") goes to the LLM.
+  if (draft.stage === 'awaiting_name' && !clearCommand) return null;
+  if (!clearCommand && tokensOf(t).length > 8) return null;
   // Mid-order (no saved order yet) — drop the in-progress order.
   if (draft.stage !== 'idle') {
     await dropDraft(sender);
     console.log(`[cancel] In-progress order for ${sender} dropped by customer.`);
-    return ar
-      ? 'تم إلغاء طلبك. إذا أردت الطلب لاحقاً أرسل "أريد الطلب".\nYour order has been cancelled. Send "I want to order" anytime to order again.'
-      : 'Your order has been cancelled. Send "I want to order" anytime to order again.\nتم إلغاء طلبك.';
+    return msg.draftCancelled(lang);
   }
-  // Saved order, still new/unconfirmed — cancel it.
+  // Saved order, still new/unconfirmed.
   const open = getLatestOpenOrderBySender(sender);
   if (open) {
-    updateOrderStatus(open.id, 'cancelled');
-    console.log(`[cancel] Order ${open.id} for ${sender} cancelled by customer.`);
-    return ar
-      ? `تم إلغاء طلبك (${open.product_name ?? ''}) — لن يتم شحنه. إذا أردت الطلب مرة أخرى أرسل "أريد الطلب".\nYour order (${open.product_name ?? ''}) has been cancelled — it will not be shipped.`
-      : `Your order (${open.product_name ?? ''}) has been cancelled — it will not be shipped.\nتم إلغاء طلبك.`;
+    if (clearCommand) return cancelOrderNow(sender, open, lang);
+    await ctx().kvSet(pendingCancelKey(sender), open.id, PENDING_CANCEL_TTL_MS);
+    return msg.confirmCancel(lang, orderProductName(open, lang));
   }
   // Already confirmed/shipped/delivered — do NOT cancel silently.
   const latest = getLatestOrderBySender(sender);
   if (latest && ['confirmed', 'shipped', 'delivered'].includes(latest.status)) {
-    flagHuman(sender, text, 'other', `Customer asked to cancel an order that is already ${latest.status} — offered return / human help.`);
-    return alreadyOnItsWayReply(ar);
+    flagHuman(sender, text, 'other', `Customer asked to cancel an order that is already ${latest.status} — needs a human.`);
+    return msg.alreadyOnItsWay(lang);
   }
-  return ar
-    ? 'ليس لديك طلب حالي لإلغائه. إذا أردت الطلب أرسل "أريد الطلب".\nYou have no current order to cancel. Send "I want to order" to order.'
-    : 'You have no current order to cancel. Send "I want to order" to order.\nليس لديك طلب حالي لإلغائه.';
+  return msg.noOrderToCancel(lang);
 }
 
+/** The answer to "Do you want to cancel your order?" (yes / no). */
+async function handlePendingCancel(sender: string, text: string, lang: Lang): Promise<string | null> {
+  let orderId: string | null = null;
+  try {
+    orderId = await ctx().kvGet(pendingCancelKey(sender));
+  } catch {
+    return null;
+  }
+  if (!orderId) return null;
+  const t = text.toLowerCase();
+  const yes = saidYes(t) || CANCEL_COMMAND_RE.test(t.trim());
+  const no = !yes && saidNo(t);
+  await ctx().kvDelete(pendingCancelKey(sender)).catch(() => undefined);
+  if (!yes && !no) return null; // the customer moved on — treat the message normally
+  if (no) return msg.cancelKept(lang);
+  const order = getLatestOpenOrderBySender(sender);
+  if (!order || order.id !== orderId) {
+    const latest = getLatestOrderBySender(sender);
+    if (latest && ['confirmed', 'shipped', 'delivered'].includes(latest.status)) {
+      flagHuman(sender, text, 'other', `Customer confirmed a cancel but the order is already ${latest.status} — needs a human.`);
+      return msg.alreadyOnItsWay(lang);
+    }
+    return msg.noOrderToCancel(lang);
+  }
+  return cancelOrderNow(sender, order, lang);
+}
+
+// ---------------------------------------------------------------------------
+// Change a field of the order (in progress or saved).
+// ---------------------------------------------------------------------------
 type ChangeField = 'size' | 'city' | 'phone' | 'product' | 'payment' | 'address' | 'name' | 'bare';
 
 function changeField(text: string): ChangeField | null {
   const t = text.toLowerCase();
-  if (!CHANGE_VERBS.some((w) => t.includes(w))) return null;
-  if (/\b(size|taille|مقاس)\b/.test(t)) return 'size';
-  if (/\b(payment|pay|الدفع|طريقة الدفع)\b/.test(t)) return 'payment';
+  if (!has(t, CHANGE_VERBS)) return null;
+  if (/\b(size|taille|مقاس|قياس)\b/.test(t)) return 'size';
+  if (/\b(payment|pay|paiement|الدفع|طريقة الدفع)\b/.test(t)) return 'payment';
   if (/\b(city|address|ville|adresse|المدينة|العنوان)\b/.test(t)) return 'address';
-  if (/\b(phone|number|numéro|téléphone|الجوال|الهاتف|الرقم)\b/.test(t)) return 'phone';
-  if (/\b(name|الاسم)\b/.test(t)) return 'name';
-  if (/\b(product|abaya|caftan|item|المنتج|العباية|القفطان)\b/.test(t)) return 'product';
-  if (/\border\b/.test(t)) return 'bare';
+  if (/\b(phone|number|numéro|numero|téléphone|telephone|الجوال|الهاتف|الرقم)\b/.test(t)) return 'phone';
+  if (/\b(name|nom|الاسم)\b/.test(t)) return 'name';
+  if (/\b(product|produit|abaya|caftan|item|article|المنتج|العباية|القفطان)\b/.test(t)) return 'product';
+  if (/\b(order|commande)\b/.test(t)) return 'bare';
   return null;
 }
 
@@ -320,201 +365,163 @@ function changeField(text: string): ChangeField | null {
  *  question. When the change IS the answer to the pending question
  *  (e.g. "change city to Jeddah" while waiting for the city), it is fed
  *  to the state machine as the answer. */
-async function changeDraftField(sender: string, text: string, draft: OrderDraft, field: Exclude<ChangeField, 'bare'>, ar: boolean): Promise<string> {
+async function changeDraftField(sender: string, text: string, draft: OrderDraft, field: Exclude<ChangeField, 'bare'>, lang: Lang): Promise<string> {
   if (field === 'product') {
     const p = findProduct(text);
-    if (!p) return ar ? `أي منتج تريد؟\n${listProductsText()}\nWhich product would you like?` : `Which product would you like?\n${listProductsText()}`;
+    if (!p) return msg.whichProduct(lang, listProductsText(lang));
     draft.productId = p.id;
     await saveDraft(sender, draft);
-    return `${ar ? `تم تغيير المنتج إلى ${p.name_ar} (${p.price} ${p.currency}).` : `Product changed to ${p.name_en} (${p.price} ${p.currency}).`}\n${pendingQuestion(draft, ar)}`;
+    return withNext(msg.changed(lang, 'product', `${productName(p, lang)} (${priceText(p.price, p.currency, lang)})`), draft, lang);
   }
   if (field === 'payment') {
     const method = matchPaymentMethod(text);
-    if (!method) return paymentListReply(ar);
+    if (!method) return msg.paymentList(lang, getStoreProfile().payment.join(', '));
     draft.payment = method;
     await saveDraft(sender, draft);
-    return `${ar ? `تم تغيير طريقة الدفع إلى ${method}.` : `Payment method changed to ${method}.`}\n${pendingQuestion(draft, ar)}`;
+    return withNext(msg.changed(lang, 'payment', method), draft, lang);
   }
   if (field === 'size') {
     const size = extractSize(text);
-    if (!size) return ar ? 'أي مقاس تريد؟ (مثال: M)\nWhich size would you like? (e.g. M)' : 'Which size would you like? (e.g. M)';
-    if (draft.stage === 'awaiting_size') return handleSizeAnswer(sender, draft, size, ar);
+    if (!size) return msg.whichSize(lang);
+    if (draft.stage === 'awaiting_size') return handleSizeAnswer(sender, draft, size, lang);
     draft.size = size;
     await saveDraft(sender, draft);
-    return `${ar ? `تم تغيير المقاس إلى ${size}.` : `Size changed to ${size}.`}\n${pendingQuestion(draft, ar)}`;
+    return withNext(msg.changed(lang, 'size', size), draft, lang);
   }
   if (field === 'address') {
     const city = extractValueAfter(text);
-    if (!city) return ar ? 'ما هي المدينة الجديدة؟\nWhat is the new city?' : 'What is the new city?';
+    if (!city) return msg.newCity(lang);
+    draft.city = city;
     if (draft.stage === 'awaiting_city') {
-      draft.city = city;
       draft.stage = 'awaiting_size';
       await saveDraft(sender, draft);
-      return pendingQuestion(draft, ar);
+      return pendingQuestion(draft, lang);
     }
-    draft.city = city;
     await saveDraft(sender, draft);
-    return `${ar ? `تم تغيير مدينة التوصيل إلى ${city}.` : `Delivery city changed to ${city}.`}\n${pendingQuestion(draft, ar)}`;
+    return withNext(msg.changed(lang, 'city', city), draft, lang);
   }
   if (field === 'phone') {
     const raw = extractPhoneToken(text);
-    if (!raw) return ar ? 'ما هو رقم الجوال الجديد؟\nWhat is the new phone number?' : 'What is the new phone number?';
+    if (!raw) return msg.newPhone(lang);
     const check = validatePhone(raw, getStoreProfile().country.code);
-    if (!check.ok) return invalidPhoneReply(ar, check.reason);
+    if (!check.ok) return msg.invalidPhone(lang, check.reason, getStoreProfile().country.dial);
+    draft.phone = check.normalized;
     if (draft.stage === 'awaiting_phone') {
-      draft.phone = check.normalized;
       draft.stage = 'awaiting_city';
       await saveDraft(sender, draft);
-      return pendingQuestion(draft, ar);
+      return pendingQuestion(draft, lang);
     }
-    draft.phone = check.normalized;
     await saveDraft(sender, draft);
-    return `${ar ? `تم تغيير رقم الجوال إلى ${check.normalized}.` : `Phone number changed to ${check.normalized}.`}\n${pendingQuestion(draft, ar)}`;
+    return withNext(msg.changed(lang, 'phone', check.normalized), draft, lang);
   }
   // field === 'name'
   const name = extractValueAfter(text);
-  if (!name || isFakeName(name)) return ar ? 'من فضلك أرسل الاسم الحقيقي الكامل.\nPlease send the real full name.' : 'Please send the real full name.';
+  if (!name || isFakeName(name)) return msg.realName(lang);
+  draft.name = name;
   if (draft.stage === 'awaiting_name') {
-    draft.name = name;
     draft.stage = 'awaiting_phone';
     await saveDraft(sender, draft);
-    return pendingQuestion(draft, ar);
+    return pendingQuestion(draft, lang);
   }
-  draft.name = name;
   await saveDraft(sender, draft);
-  return `${ar ? `تم تغيير الاسم إلى ${name}.` : `Name changed to ${name}.`}\n${pendingQuestion(draft, ar)}`;
+  return withNext(msg.changed(lang, 'name', name), draft, lang);
 }
 
 /** Change a field of the SAVED order (only the sender's own latest open
  *  order — new / needs_review). Confirmed/shipped/delivered cannot be
- *  changed silently; the customer gets the return/human offer instead. */
-async function changeSavedOrder(sender: string, text: string, order: OrderRow, field: Exclude<ChangeField, 'bare'>, ar: boolean): Promise<string> {
+ *  changed silently; the customer gets the human offer instead. */
+async function changeSavedOrder(sender: string, text: string, order: OrderRow, field: Exclude<ChangeField, 'bare'>, lang: Lang): Promise<string> {
   if (field === 'size') {
     const size = extractSize(text);
-    if (!size) return ar ? 'أي مقاس تريد؟ (مثال: M)\nWhich size would you like? (e.g. M)' : 'Which size would you like? (e.g. M)';
+    if (!size) return msg.whichSize(lang);
     const p = getProducts().find((x) => x.id === order.product_id);
     if (!p) {
       flagHuman(sender, text, 'custom', 'Customer asked to change the size of an order whose product is no longer in the catalog.');
-      return humanHandoffReply(ar);
+      return msg.handoff(lang);
     }
-    if (!p.sizes.includes(size)) {
-      const avail = availableSizes(p).join(', ');
-      return ar ? `المقاس ${size} غير متوفر لهذا المنتج. المتاح: ${avail}` : `Size ${size} is not available for this product. Available: ${avail}`;
-    }
-    if ((p.stock[size] ?? 0) <= 0) {
-      const avail = availableSizes(p).join(', ');
-      return ar ? `عذراً، المقاس ${size} غير متوفر حالياً. المتاح: ${avail}` : `Sorry, size ${size} is out of stock right now. Available: ${avail}`;
-    }
+    const avail = availableSizes(p).join(', ');
+    if (!p.sizes.includes(size)) return msg.sizeNotOffered(lang, size, avail);
+    if ((p.stock[size] ?? 0) <= 0) return msg.sizeOutOfStock(lang, size, avail);
     updateOrderFields(order.id, { size });
-    return ar ? `تم تغيير المقاس إلى ${size} لطلب ${p.name_ar}.` : `Size changed to ${size} for your ${p.name_en} order.`;
+    return msg.changed(lang, 'size', size);
   }
   if (field === 'address') {
     const city = extractValueAfter(text);
-    if (!city) return ar ? 'ما هي المدينة الجديدة؟\nWhat is the new city?' : 'What is the new city?';
+    if (!city) return msg.newCity(lang);
     updateOrderFields(order.id, { city });
-    return ar ? `تم تغيير مدينة التوصيل إلى ${city}.` : `Delivery city changed to ${city}.`;
+    return msg.changed(lang, 'city', city);
   }
   if (field === 'phone') {
     const raw = extractPhoneToken(text);
-    if (!raw) return ar ? 'ما هو رقم الجوال الجديد؟\nWhat is the new phone number?' : 'What is the new phone number?';
+    if (!raw) return msg.newPhone(lang);
     const check = validatePhone(raw, getStoreProfile().country.code);
-    if (!check.ok) return invalidPhoneReply(ar, check.reason);
+    if (!check.ok) return msg.invalidPhone(lang, check.reason, getStoreProfile().country.dial);
     updateOrderFields(order.id, { phone: check.normalized });
-    return ar ? `تم تغيير رقم الجوال إلى ${check.normalized}.` : `Phone number changed to ${check.normalized}.`;
+    return msg.changed(lang, 'phone', check.normalized);
   }
   if (field === 'product') {
     const p = findProduct(text);
-    if (!p) return ar ? `أي منتج تريد؟\n${listProductsText()}` : `Which product would you like?\n${listProductsText()}`;
+    if (!p) return msg.whichProduct(lang, listProductsText(lang));
     updateOrderFields(order.id, { productId: p.id, productName: p.name_en, price: p.price });
-    return ar ? `تم تغيير المنتج إلى ${p.name_ar} (${p.price} ${p.currency}).` : `Product changed to ${p.name_en} (${p.price} ${p.currency}).`;
+    return msg.changed(lang, 'product', `${productName(p, lang)} (${priceText(p.price, p.currency, lang)})`);
   }
   if (field === 'payment') {
     const method = matchPaymentMethod(text);
-    if (!method) return paymentListReply(ar);
+    if (!method) return msg.paymentList(lang, getStoreProfile().payment.join(', '));
     updateOrderFields(order.id, { payment: method });
-    return ar ? `تم تغيير طريقة الدفع إلى ${method}.` : `Payment method changed to ${method}.`;
+    return msg.changed(lang, 'payment', method);
   }
   // field === 'name'
   const name = extractValueAfter(text);
-  if (!name || isFakeName(name)) return ar ? 'من فضلك أرسل الاسم الحقيقي الكامل.\nPlease send the real full name.' : 'Please send the real full name.';
+  if (!name || isFakeName(name)) return msg.realName(lang);
   updateOrderFields(order.id, { name, customer: name });
-  return ar ? `تم تغيير الاسم إلى ${name}.` : `Name changed to ${name}.`;
+  return msg.changed(lang, 'name', name);
 }
 
-async function handleChange(sender: string, text: string, draft: OrderDraft): Promise<string | null> {
+async function handleChange(sender: string, text: string, draft: OrderDraft, lang: Lang): Promise<string | null> {
   const field = changeField(text);
   if (!field) return null;
-  const ar = isArabic(text);
   if (looksLikeOtherOrder(text.toLowerCase())) {
     flagHuman(sender, text, 'custom', 'Customer tried to cancel/change an order by number or another name — refused (isolation rule).');
-    return isolationReply(ar);
+    return msg.isolation(lang);
   }
-  if (field === 'bare') {
-    return ar
-      ? 'ماذا تريد تغييره — المقاس، المدينة، الجوال، المنتج أو الدفع؟\nWhat would you like to change — size, city, phone, product or payment?'
-      : 'What would you like to change — size, city, phone, product or payment?\nماذا تريد تغييره — المقاس، المدينة، الجوال، المنتج أو الدفع؟';
-  }
-  if (draft.stage !== 'idle') return changeDraftField(sender, text, draft, field, ar);
+  if (field === 'bare') return msg.changeWhat(lang);
+  if (draft.stage !== 'idle') return changeDraftField(sender, text, draft, field, lang);
   const open = getLatestOpenOrderBySender(sender);
   if (!open) {
     const latest = getLatestOrderBySender(sender);
     if (latest && ['confirmed', 'shipped', 'delivered'].includes(latest.status)) {
-      flagHuman(sender, text, 'other', `Customer asked to change an order that is already ${latest.status} — offered return / human help.`);
-      return alreadyOnItsWayReply(ar);
+      flagHuman(sender, text, 'other', `Customer asked to change an order that is already ${latest.status} — needs a human.`);
+      return msg.alreadyOnItsWay(lang);
     }
-    return ar
-      ? 'ليس لديك طلب حالي لتغييره. إذا أردت الطلب أرسل "أريد الطلب".\nYou have no current order to change. Send "I want to order" to order.'
-      : 'You have no current order to change. Send "I want to order" to order.\nليس لديك طلب حالي لتغييره.';
+    return msg.noOrderToChange(lang);
   }
-  return changeSavedOrder(sender, text, open, field, ar);
+  return changeSavedOrder(sender, text, open, field, lang);
 }
 
+// ---------------------------------------------------------------------------
+// Order status, refused delivery, discount, returns.
+// ---------------------------------------------------------------------------
 function isStatusQuery(t: string): boolean {
-  const orderWord = /\b(order|طلب|طلبي|commande)\b/.test(t);
-  const whereWord = /\b(where is|where's|track|status|suivi|suivre|وين|أين|فين|حالة|تتبع|où est)\b/.test(t);
+  const orderWord = /\b(order|commande|colis|طلب|طلبي|الطلب|الطلبية|طلبيتي)\b/.test(t);
+  const whereWord = /\b(where is|where's|track|status|suivi|suivre|où est|ou est|وين|أين|فين|حالة|تتبع|وصل)\b/.test(t);
   return orderWord && whereWord;
 }
 
-function orderStatusReply(order: OrderRow, ar: boolean): string {
-  const statusText: Record<string, [string, string]> = {
-    new: ['الحالة: تم استلام طلبك — سيتصل بك المتجر للتأكيد قبل الشحن.', 'Order status: received — the store will call you to confirm before shipping.'],
-    needs_review: ['الحالة: طلبك قيد المراجعة من فريق المتجر — سيتم تأكيده قريباً.', 'Order status: under review — the store team is reviewing your order and will confirm it shortly.'],
-    confirmed: ['الحالة: تم تأكيد طلبك — يتم تجهيزه الآن.', 'Order status: confirmed — it is being prepared.'],
-    shipped: ['الحالة: طلبك في الطريق إليك!', 'Order status: shipped — on its way to you!'],
-    delivered: ['الحالة: تم توصيل طلبك. شكراً لك!', 'Order status: delivered — thank you!'],
-    cancelled: ['الحالة: تم إلغاء طلبك.', 'Order status: cancelled.'],
-    refused: ['الحالة: تم تسجيل رفض الاستلام — سيتواصل معك فريق المتجر.', 'Order status: refused delivery — the store team will contact you.'],
-  };
-  const [arText, enText] = statusText[order.status] ?? ['حالة طلبك قيد التحديث — سيتواصل معك المتجر.', 'Your order status is being updated — the store will contact you.'];
-  const product = order.product_name ?? '';
-  const size = order.size ? ` (${order.size})` : '';
-  const city = order.city ? ` — ${order.city}` : '';
-  return ar ? `${arText}\n${product}${size}${city}` : `${enText}\n${product}${size}${city}`;
-}
-
-async function handleStatusQuery(sender: string, text: string, draft: OrderDraft): Promise<string | null> {
-  const t = text.toLowerCase();
-  if (!isStatusQuery(t)) return null;
-  const ar = isArabic(text);
+async function handleStatusQuery(sender: string, text: string, draft: OrderDraft, lang: Lang): Promise<string | null> {
+  if (!isStatusQuery(text.toLowerCase())) return null;
   if (draft.stage !== 'idle') {
     const p = getProducts().find((x) => x.id === draft.productId);
-    return ar
-      ? `طلبك قيد الإكمال: ${p ? p.name_ar : ''} — ${pendingQuestion(draft, ar)}`
-      : `Your order is still being placed: ${p ? p.name_en : ''} — ${pendingQuestion(draft, ar)}`;
+    return msg.statusInProgress(lang, p ? productName(p, lang) : '', pendingQuestion(draft, lang));
   }
   const order = getLatestOrderBySender(sender);
-  if (!order) {
-    return ar
-      ? 'ليس لديك طلب حالي. إذا أردت الطلب أرسل "أريد الطلب".\nYou have no current order. Send "I want to order" to order.'
-      : 'You have no current order. Send "I want to order" to order.\nليس لديك طلب حالي.';
-  }
-  return orderStatusReply(order, ar);
+  if (!order) return msg.noCurrentOrder(lang);
+  const details = [orderProductName(order, lang), order.size ? ` (${order.size})` : '', order.city ? ` — ${order.city}` : ''].join('');
+  return `${msg.status(lang, order.status)}\n${details}`;
 }
 
-async function handleRefused(sender: string, text: string): Promise<string | null> {
-  const t = text.toLowerCase();
-  if (!REFUSED_WORDS.some((w) => t.includes(w))) return null;
-  const ar = isArabic(text);
+async function handleRefused(sender: string, text: string, lang: Lang): Promise<string | null> {
+  if (!has(text.toLowerCase(), REFUSED_WORDS)) return null;
   const candidate = getLatestOpenOrderBySender(sender) ?? getLatestOrderBySender(sender);
   const live = candidate && ['new', 'needs_review', 'confirmed', 'shipped'].includes(candidate.status) ? candidate : null;
   if (live) {
@@ -524,29 +531,24 @@ async function handleRefused(sender: string, text: string): Promise<string | nul
   } else {
     flagHuman(sender, text, 'complaint', 'Customer mentioned refusing a delivery but no live order was found.');
   }
-  return ar
-    ? 'تم تسجيل ذلك — لن نعيد الشحن دون تأكيد منك. سيتواصل معك فريق المتجر.\nNoted — we will not reship without your confirmation. The store team will contact you.'
-    : 'Noted — we will not reship without your confirmation. The store team will contact you.\nتم تسجيل ذلك — لن نعيد الشحن دون تأكيد منك.';
+  return msg.refusedNoted(lang);
 }
 
-function handleDiscount(sender: string, text: string): string | null {
-  const t = text.toLowerCase();
-  if (!DISCOUNT_WORDS.some((w) => t.includes(w))) return null;
-  const ar = isArabic(text);
+function handleDiscount(sender: string, text: string, lang: Lang): string | null {
+  if (!has(text.toLowerCase(), DISCOUNT_WORDS)) return null;
   flagHuman(sender, text, 'custom', 'Customer asked for a discount / price negotiation — no discount without store approval.');
-  return ar
-    ? 'لا أستطيع تقديم خصم بنفسي — حوّلت طلبك لفريق المتجر وسيرد عليك قريباً.\nI can’t offer a discount myself — I’ve flagged this for the store team and they will reply shortly.'
-    : 'I can’t offer a discount myself — I’ve flagged this for the store team and they will reply shortly.\nلا أستطيع تقديم خصم بنفسي — حوّلت طلبك لفريق المتجر وسيرد عليك قريباً.';
+  return msg.discount(lang);
 }
 
-function handleReturns(sender: string, text: string): string | null {
-  const t = text.toLowerCase();
-  if (!RETURN_WORDS.some((w) => t.includes(w))) return null;
-  const ar = isArabic(text);
+function handleReturns(sender: string, text: string, lang: Lang): string | null {
+  if (!has(text.toLowerCase(), RETURN_WORDS)) return null;
   flagHuman(sender, text, 'custom', 'Customer asked for a return/exchange — human handling.');
-  return humanHandoffReply(ar);
+  return msg.handoff(lang);
 }
 
+// ---------------------------------------------------------------------------
+// Completing an order.
+// ---------------------------------------------------------------------------
 /** Record the order once every field is known. Fake-order checks run
  *  here (never before — the order is only real at completion):
  *  - gift: phone differs from the sender's order history
@@ -554,12 +556,12 @@ function handleReturns(sender: string, text: string): string | null {
  *    inside VELOCITY_WINDOW_MS
  *  - refused history: this phone refused a delivery before
  *  Any flag → status 'needs_review' + human queue, never auto-shipped. */
-async function completeOrder(sender: string, draft: OrderDraft, size: string): Promise<string> {
+async function completeOrder(sender: string, draft: OrderDraft, size: string, lang: Lang): Promise<string> {
   const p = getProducts().find((x) => x.id === draft.productId);
   if (!p) {
     flagHuman(sender, size, 'custom', 'Order completed but the product is no longer in the catalog — flagged for a human.');
     await dropDraft(sender);
-    return humanHandoffReply(isArabic(size));
+    return msg.handoff(lang);
   }
   const price = p.price;
   const flags: string[] = [];
@@ -582,68 +584,47 @@ async function completeOrder(sender: string, draft: OrderDraft, size: string): P
     flags.push('phone has a past refused delivery');
   }
   const status = flags.length > 0 ? 'needs_review' : 'new';
-  const full = { id: `ord-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}` };
+  const id = `ord-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  const payment = draft.payment ?? getStoreProfile().payment.join(' / ');
   insertOrder({
-    id: full.id, customer: draft.name ?? sender, sender, productId: p.id, productName: p.name_en,
+    id, customer: draft.name ?? sender, sender, productId: p.id, productName: p.name_en,
     size, city: draft.city ?? '', name: draft.name ?? '', phone, price, currency: p.currency,
     status, payment: draft.payment ?? '', createdAt: new Date().toISOString(),
   });
   // Order cooldown markers (fast path for the next velocity check; the
   // DB order history above is authoritative if these are lost).
   try {
-    await ctx().kvSet(`cooldown:order:${sender}`, full.id, VELOCITY_WINDOW_MS);
-    if (phone) await ctx().kvSet(`cooldown:order:phone:${phone}`, full.id, VELOCITY_WINDOW_MS);
+    await ctx().kvSet(`cooldown:order:${sender}`, id, VELOCITY_WINDOW_MS);
+    if (phone) await ctx().kvSet(`cooldown:order:phone:${phone}`, id, VELOCITY_WINDOW_MS);
   } catch {
     console.warn('[context] order cooldown marker failed (non-fatal — DB history is authoritative).');
   }
   if (flags.length > 0) {
     const reason = `Order flagged needs_review: ${flags.join('; ')}`;
     flagHuman(sender, `Order ${p.name_en} (${size}) — ${draft.name ?? ''}, ${phone}, ${draft.city ?? ''}`, 'custom', reason);
-    console.log(`[fake-order] Order ${full.id} for ${sender} flagged needs_review: ${flags.join('; ')}`);
+    console.log(`[fake-order] Order ${id} for ${sender} flagged needs_review: ${flags.join('; ')}`);
   }
   await dropDraft(sender);
-  const lines = [
-    'تم استلام طلبك! ✅',
-    `${p.name_en} — ${p.name_ar}`,
-    size ? `Size: ${size} · Price: ${price} ${p.currency}` : `Price: ${price} ${p.currency}`,
-    `Name: ${draft.name ?? ''} · Phone: ${phone} · City: ${draft.city ?? ''}`,
-  ];
-  if (status === 'needs_review') {
-    lines.push(
-      'طلبك قيد المراجعة من فريقنا — سيتصلون بك للتأكيد قبل الشحن.',
-      'Your order has been received and is being reviewed by our team — they will call you to confirm before shipping.',
-    );
-  } else {
-    lines.push(
-      'سنتصل بك للتأكيد قبل الشحن.',
-      `Order received! We will call you to confirm before shipping. Payment: ${getStoreProfile().payment.join(' · ')}.`,
-    );
-  }
-  return lines.join('\n');
+  const receipt = msg.orderReceived(lang, {
+    product: productName(p, lang), size, price: priceText(price, p.currency, lang),
+    name: draft.name ?? '', phone, city: draft.city ?? '', payment,
+  });
+  return status === 'needs_review' ? `${receipt}\n${msg.orderUnderReview(lang)}` : receipt;
 }
 
 /** The size answer: validate, check stock, check for a duplicate order,
  *  then complete. Never confirms a size that is not in stock. */
-async function handleSizeAnswer(sender: string, draft: OrderDraft, sizeRaw: string, ar: boolean): Promise<string> {
-  const size = sizeRaw.trim().toUpperCase();
+async function handleSizeAnswer(sender: string, draft: OrderDraft, sizeRaw: string, lang: Lang): Promise<string> {
+  const size = (extractSize(sizeRaw) ?? sizeRaw.trim()).toUpperCase();
   const p = getProducts().find((x) => x.id === draft.productId);
   if (!p) {
     flagHuman(sender, sizeRaw, 'custom', 'Order size given but the product is no longer in the catalog — flagged for a human.');
     await dropDraft(sender);
-    return humanHandoffReply(ar);
+    return msg.handoff(lang);
   }
-  if (!p.sizes.includes(size)) {
-    const avail = availableSizes(p).join(', ');
-    return ar
-      ? `المقاس ${size} غير متوفر لهذا المنتج. المتاح: ${avail}\nSize ${size} is not available for this product. Available: ${avail}`
-      : `Size ${size} is not available for this product. Available: ${avail}\nالمقاس ${size} غير متوفر لهذا المنتج. المتاح: ${avail}`;
-  }
-  if ((p.stock[size] ?? 0) <= 0) {
-    const avail = availableSizes(p).join(', ');
-    return ar
-      ? `عذراً، المقاس ${size} غير متوفر حالياً. المتاح: ${avail} — اختر مقاساً آخر، أو أخبرني لأضعك في قائمة الانتظار.\nSorry, size ${size} is out of stock right now. Available: ${avail} — pick another size, or tell me and I’ll put you on the waitlist.`
-      : `Sorry, size ${size} is out of stock right now. Available: ${avail} — pick another size, or tell me and I’ll put you on the waitlist.\nعذراً، المقاس ${size} غير متوفر حالياً. المتاح: ${avail}`;
-  }
+  const avail = availableSizes(p).join(', ');
+  if (!p.sizes.includes(size)) return msg.sizeNotOffered(lang, size, avail);
+  if ((p.stock[size] ?? 0) <= 0) return msg.sizeOutOfStock(lang, size, avail);
   // Duplicate: same sender + same product, still live, inside the window —
   // ask "did you order twice?" instead of recording a second order.
   const dupWindowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
@@ -654,58 +635,74 @@ async function handleSizeAnswer(sender: string, draft: OrderDraft, sizeRaw: stri
     draft.size = size;
     draft.stage = 'awaiting_duplicate_confirm';
     await saveDraft(sender, draft);
-    return duplicateQuestion(draft, ar);
+    return duplicateQuestion(draft, lang);
   }
-  return completeOrder(sender, draft, size);
+  return completeOrder(sender, draft, size, lang);
 }
 
+/** "thanks" / "done" / "ok" / "merci" on their own. */
+function thanksReply(sender: string, text: string, lang: Lang): string | null {
+  if (!THANKS_RE.test(text.trim())) return null;
+  const latest = getLatestOrderBySender(sender);
+  const recent = latest && ['new', 'needs_review', 'confirmed'].includes(latest.status)
+    && Date.now() - new Date(latest.created_at).getTime() < 24 * 60 * 60 * 1000;
+  return recent ? msg.thanksAfterOrder(lang) : msg.thanks(lang);
+}
+
+// ---------------------------------------------------------------------------
+// The entry point.
+// ---------------------------------------------------------------------------
 export async function ruleBasedReply(sender: string, text: string): Promise<string | null> {
-  // Bare follow-up ("??") — answer from history, before anything else.
-  const followUp = historyFollowUpReply(sender, text);
-  if (followUp) return followUp;
-  const ar = isArabic(text);
+  const lang = await resolveLang(sender, text);
   const t = text.toLowerCase().trim();
   // The draft is loaded fresh for every message (context store) and
   // saved after every change — a restart never loses a half-finished order.
   const state = await loadDraft(sender);
+  // Bare follow-up ("??") — answer from history, before anything else.
+  const followUp = historyFollowUpReply(sender, text, lang);
+  if (followUp) return followUp;
+  if (/^[\?؟!\.\s]{1,5}$/.test(t)) {
+    // "??" with no earlier question: re-ask the order step, or say where the order is.
+    if (state.stage !== 'idle') return pendingQuestion(state, lang);
+    const latest = getLatestOrderBySender(sender);
+    if (latest && Date.now() - new Date(latest.created_at).getTime() < 7 * 24 * 60 * 60 * 1000) {
+      return `${msg.status(lang, latest.status)}\n${orderProductName(latest, lang)}${latest.size ? ` (${latest.size})` : ''}`;
+    }
+  }
+
+  // A yes/no we asked for ("Do you want to cancel your order?").
+  const pendingCancel = await handlePendingCancel(sender, text, lang);
+  if (pendingCancel) return pendingCancel;
 
   // Intercepts first: cancel / change / status / refused / discount /
   // returns / refund must never be swallowed as a name, phone or city.
-  const cancel = await handleCancel(sender, text, state);
+  const cancel = await handleCancel(sender, text, state, lang);
   if (cancel) return cancel;
-  const change = await handleChange(sender, text, state);
+  const change = await handleChange(sender, text, state, lang);
   if (change) return change;
-  const statusQ = await handleStatusQuery(sender, text, state);
+  const statusQ = await handleStatusQuery(sender, text, state, lang);
   if (statusQ) return statusQ;
-  const refused = await handleRefused(sender, text);
+  const refused = await handleRefused(sender, text, lang);
   if (refused) return refused;
-  const discount = handleDiscount(sender, text);
+  const discount = handleDiscount(sender, text, lang);
   if (discount) return discount;
-  const returns = handleReturns(sender, text);
+  const returns = handleReturns(sender, text, lang);
   if (returns) return returns;
-  if (REFUND_WORDS.some((w) => t.includes(w))) return humanHandoffReply(ar);
+  if (has(t, REFUND_WORDS)) return msg.handoff(lang);
 
   // Start a new order — or guard: a new order while one is in progress
   // asks the customer to finish or cancel first.
-  if (ORDER_WORDS.some((w) => t.includes(w))) {
-    if (state.stage !== 'idle') {
-      return ar
-        ? 'لديك طلب قيد الإكمال — أكمل هذا الطلب أولاً أو اكتب "إلغاء" لإلغائه.\nYou already have an order in progress — finish it first, or write "cancel" to cancel it.'
-        : 'You already have an order in progress — finish it first, or write "cancel" to cancel it.\nلديك طلب قيد الإكمال — أكمل هذا الطلب أولاً أو اكتب "إلغاء" لإلغائه.';
-    }
+  if (has(t, ORDER_WORDS)) {
+    if (state.stage !== 'idle') return msg.orderInProgress(lang);
     const p = findProduct(text) ?? (await getLastProduct(sender)) ?? getProducts()[0];
     if (!p) {
       flagHuman(sender, text, 'custom', 'Customer wants to order but the catalog is empty — add products in the panel.');
-      return humanHandoffReply(ar);
+      return msg.handoff(lang);
     }
     state.stage = 'awaiting_name';
     state.productId = p.id;
     await saveDraft(sender, state);
-    return [
-      `ممتاز! لنكمل طلب ${p.name_ar} (${p.price} ${p.currency}).`,
-      'Great! Let’s complete your order.',
-      'ما هو الاسم الكامل؟\nWhat is your full name?',
-    ].join('\n');
+    return msg.orderStart(lang, productName(p, lang), priceText(p.price, p.currency, lang));
   }
 
   // Order state machine — one step per message, draft saved each time.
@@ -716,15 +713,13 @@ export async function ruleBasedReply(sender: string, text: string): Promise<stri
       if (state.nameAttempts === MAX_INVALID_NAME) {
         flagHuman(sender, text, 'custom', `Customer gave ${MAX_INVALID_NAME} invalid names in a row (fake-order signal) — asked for a real name.`);
       }
-      return ar
-        ? 'من فضلك أرسل اسمك الحقيقي الكامل (مثال: سارة أحمد).\nPlease send your real full name (e.g. Sara Ahmed).'
-        : 'Please send your real full name (e.g. Sara Ahmed).\nمن فضلك أرسل اسمك الحقيقي الكامل.';
+      return msg.fakeName(lang);
     }
     state.name = text.trim();
     state.nameAttempts = 0;
     state.stage = 'awaiting_phone';
     await saveDraft(sender, state);
-    return 'شكراً! ما هو رقم الجوال؟\nThanks! What is your phone number?';
+    return msg.askPhone(lang);
   }
   if (state.stage === 'awaiting_phone') {
     const check = validatePhone(text, getStoreProfile().country.code);
@@ -734,69 +729,49 @@ export async function ruleBasedReply(sender: string, text: string): Promise<stri
       if (state.phoneAttempts === MAX_INVALID_PHONE) {
         flagHuman(sender, text, 'custom', `Customer gave ${MAX_INVALID_PHONE} invalid phone numbers in a row (fake-order signal) — asked for a real number.`);
       }
-      return invalidPhoneReply(ar, check.reason);
+      return msg.invalidPhone(lang, check.reason, getStoreProfile().country.dial);
     }
     state.phone = check.normalized;
     state.phoneAttempts = 0;
     state.stage = 'awaiting_city';
     await saveDraft(sender, state);
-    return cityQuestion();
+    return cityQuestion(lang);
   }
   if (state.stage === 'awaiting_city') {
-    state.city = text.trim();
+    state.city = tidyCity(text);
     state.stage = 'awaiting_size';
     await saveDraft(sender, state);
     const p = getProducts().find((x) => x.id === state.productId);
     // Products without sizes (perfume, bags, cosmetics…) skip the size step.
-    if (p && p.sizes.length === 0) return completeOrder(sender, state, '');
-    const sizes = p ? availableSizes(p).join(', ') : 'S, M, L, XL, XXL';
-    return `ما هو المقاس؟ المتاح: ${sizes}\nWhat size? Available: ${sizes}`;
+    if (p && p.sizes.length === 0) return completeOrder(sender, state, '', lang);
+    return sizeQuestion(p, lang);
   }
   if (state.stage === 'awaiting_size') {
-    return handleSizeAnswer(sender, state, text, ar);
+    return handleSizeAnswer(sender, state, text, lang);
   }
   if (state.stage === 'awaiting_duplicate_confirm') {
-    const tokens = t.split(/[\s,!.؟?]+/).filter(Boolean);
-    const YES_WORDS = ['yes', 'yeah', 'yep', 'confirm', 'نعم', 'ايوه', 'أيوه', 'أكيد', 'اكيد', 'صح'];
-    const NO_WORDS = ['no', 'nope', 'لا', 'الغي', 'إلغاء', 'الغاء'];
-    const yes = tokens.some((tok) => YES_WORDS.includes(tok));
-    const no = tokens.some((tok) => NO_WORDS.includes(tok));
-    if (yes && !no) return completeOrder(sender, state, state.size ?? '');
-    if (no) {
+    if (saidYes(t)) return completeOrder(sender, state, state.size ?? '', lang);
+    if (saidNo(t) || hasCancelWord(text)) {
       await dropDraft(sender);
-      return ar
-        ? 'تمام — ألغيت الطلب المكرر. طلبك الأول ما زال قائماً.\nOK — the duplicate order was cancelled. Your first order is still active.'
-        : 'OK — the duplicate order was cancelled. Your first order is still active.\nتمام — ألغيت الطلب المكرر.';
+      return msg.duplicateCancelled(lang);
     }
-    return duplicateQuestion(state, ar);
+    return duplicateQuestion(state, lang);
   }
 
-  const info = infoReply(text);
+  const thanks = thanksReply(sender, text, lang);
+  if (thanks) return thanks;
+  const info = infoReply(text, lang);
   if (info) return info;
-  // Greetings (Arabic / French / English) — answered by rules, zero LLM cost.
-  const GREETINGS = ['hi', 'hello', 'hello there', 'hey', 'salam', 'سلام', 'السلام عليكم', 'مرحبا', 'أهلا', 'اهلا', 'هلا', 'صباح الخير', 'bonjour', 'salut', 'bonsoir', 'good morning', 'good evening'];
-  if (GREETINGS.some((w) => t === w || t.startsWith(w))) {
-    return [
-      `أهلاً بك في ${getStoreProfile().name}! 👋`,
-      `Welcome to ${getStoreProfile().name}!`,
-      listProductsText(),
-      '',
-      'اسأل عن السعر أو المقاس أو التوصيل، أو اكتب "أريد الطلب" للطلب.',
-      'Ask about price, size or delivery, or send "I want to order" to order.',
-    ].join('\n');
+  // Greetings (Arabic / French / English / Darija) — zero LLM cost.
+  if (GREETINGS.some((w) => t === w || t.startsWith(`${w} `) || t.startsWith(`${w}!`) || t.startsWith(`${w},`) || (isArabic(w) && t.startsWith(w)))) {
+    return msg.welcome(lang, getStoreProfile().name, listProductsText(lang));
   }
 
   // No specific rule matched — return null so the caller can try the LLM.
-  // The generic help text is only used when the LLM also has no answer.
   return null;
 }
 
 /** Generic help text — the last resort when rules AND the LLM have no answer. */
-export function genericFallbackReply(): string {
-  return [
-    'أهلاً! يمكنني مساعدتك في السعر والمقاسات والتوفر والتوصيل والطلب.',
-    'Hello! I can help with price, sizes, stock, delivery and ordering.',
-    listProductsText(),
-    'ما المنتج الذي تريده؟\nWhich product would you like?',
-  ].join('\n');
+export function genericFallbackReply(lang: Lang): string {
+  return msg.genericFallback(lang, listProductsText(lang));
 }

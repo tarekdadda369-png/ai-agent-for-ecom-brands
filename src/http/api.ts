@@ -11,6 +11,7 @@ import {
   updateOrderStatus, verifyStorePassword,
 } from '../db.js';
 import { agentStopped, isDryRun, resolveIgId, resolveToken } from '../core/account.js';
+import { exportPack } from '../core/store-pack.js';
 import { COUNTRIES, isCountryCode } from '../core/countries.js';
 import { getStoreProfile } from '../core/store-profile.js';
 import { getLlmStats } from '../agent/llm.js';
@@ -442,6 +443,13 @@ export function registerApiRoutes(app: Express): void {
     }
     if (typeof info.currency === 'string') info.currency = info.currency.trim().toUpperCase();
     res.json({ storeInfo: setStoreInfo(info) });
+  });
+
+  // The whole store setup as one file (save it as stores/<name>.json and
+  // set STORE_PACK=<name> on Render so it survives restarts).
+  app.get('/api/store-pack', (_req: Request, res: Response) => {
+    res.setHeader('Content-Disposition', 'attachment; filename="store-pack.json"');
+    res.json(exportPack());
   });
 
   app.get('/api/countries', (_req: Request, res: Response) => {

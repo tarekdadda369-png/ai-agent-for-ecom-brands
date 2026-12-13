@@ -53,7 +53,7 @@ export function getStoreProfile(): StoreProfile {
     currency: str(info.currency).toUpperCase() || firstCurrency || country.currency,
     delivery: str(info.delivery),
     returns: str(info.returns),
-    payment: payment.length > 0 ? payment : ['Cash on delivery — الدفع عند الاستلام'],
+    payment: payment.length > 0 ? payment : ['الدفع عند الاستلام (COD)'],
     hours: str(info.hours),
     about: str(info.about),
   };

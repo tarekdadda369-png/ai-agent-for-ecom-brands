@@ -6,6 +6,8 @@
  */
 import { getComment, getStore, upsertComment } from '../db.js';
 import { findProduct, formatProduct, listProductsText } from '../core/catalog.js';
+import { detectLang, type Lang } from '../agent/lang.js';
+import { msg } from '../agent/messages.js';
 import { isOwnAccount } from '../core/account.js';
 import { flagHuman } from '../core/human.js';
 import { bumpLlmStats } from '../agent/llm.js';
@@ -29,21 +31,18 @@ function detectCommentIntent(text: string): string | null {
   return null;
 }
 
-function publicCommentReply(): string {
-  return 'Sent you the details in DM ❤️ — تم إرسال التفاصيل في الخاص ❤️';
+/** A comment is answered in its own language (Arabic when unclear). */
+const commentLang = (text: string): Lang => detectLang(text) ?? 'ar';
+
+function publicCommentReply(text: string): string {
+  return msg.commentPublic(commentLang(text));
 }
 
 function privateCommentReply(text: string): string {
+  const lang = commentLang(text);
   const product = findProduct(text);
-  const detail = product
-    ? formatProduct(product)
-    : ['أهلاً! هذه منتجاتنا:', 'Hello! Here are our products:', listProductsText()].join('\n');
-  return [
-    detail,
-    '',
-    'للطلب أرسل في الخاص: الاسم + الجوال + المدينة + المقاس.',
-    'To order, DM us: name + phone + city + size.',
-  ].join('\n');
+  const detail = product ? formatProduct(product, lang) : msg.catalog(lang, listProductsText(lang));
+  return `${detail}\n\n${msg.commentPrivateFooter(lang)}`;
 }
 
 type CommentFilter = { ok: true; id: string; postId: string; username: string; text: string } | { ok: false; reason: string };
@@ -72,7 +71,7 @@ export async function handleComment(value: any): Promise<void> {
   if (COMMENT_COMPLAINT_WORDS.some((w) => text.toLowerCase().includes(w))) {
     flagHuman(value?.from?.id ?? '', text, 'complaint', 'complaint in a public comment — needs a human', username);
     upsertComment({ id, postId, username, text, intent: '', status: 'new', buyingIntent: false });
-    await sendPublicCommentReply(id, 'Sorry about this — our team will reply to you in DM shortly. 🙏');
+    await sendPublicCommentReply(id, msg.commentComplaint(commentLang(text)));
     console.log(`[comment] Complaint from ${username} flagged for human, no sales reply sent.`);
     return;
   }
@@ -91,7 +90,7 @@ export async function handleComment(value: any): Promise<void> {
   // it goes to 'failed' and a human instead (fail-safe, never lost).
   // In LOG_ONLY the sends always report success, so dry-run behaviour
   // is unchanged.
-  const publicOk = await sendPublicCommentReply(id, publicCommentReply());
+  const publicOk = await sendPublicCommentReply(id, publicCommentReply(text));
   const privateOk = await sendPrivateCommentReply(id, privateCommentReply(text));
   if (!publicOk || !privateOk) {
     upsertComment({ id, postId, username, text, intent, status: 'failed', buyingIntent: true, replies: [] });
@@ -102,7 +101,7 @@ export async function handleComment(value: any): Promise<void> {
   upsertComment({
     id, postId, username, text, intent, status: 'ai_replied', buyingIntent: true,
     replies: [
-      { author: store.name, text: publicCommentReply(), at: new Date().toISOString(), ai: true },
+      { author: store.name, text: publicCommentReply(text), at: new Date().toISOString(), ai: true },
       { author: store.name, text: privateCommentReply(text), at: new Date().toISOString(), ai: true },
     ],
   });

@@ -167,7 +167,14 @@ export function ProductsPage() {
   const pickCountry = (code: string) => {
     if (!storeInfo) return
     const c = countries.find((x) => x.code === code)
-    setStoreInfo({ ...storeInfo, country: code, currency: c?.currency ?? storeInfo.currency })
+    // Saudi-only methods (Mada, Apple Pay…) make no sense elsewhere: reset to cash on delivery.
+    const saudiOnly = /mada|apple pay|stc pay/i.test(storeInfo.payment ?? '')
+    setStoreInfo({
+      ...storeInfo,
+      country: code,
+      currency: c?.currency ?? storeInfo.currency,
+      payment: code !== 'SA' && saudiOnly ? 'الدفع عند الاستلام (COD)' : storeInfo.payment,
+    })
   }
 
   const patchProduct = (id: string, patch: Partial<ProductView>) =>
@@ -400,6 +407,14 @@ export function ProductsPage() {
               {infoSaving ? t('Chargement…') : infoSavedAt ? t('Enregistré') : t('Enregistrer')}
             </GlowButton>
             {infoSavedAt && <span className="text-[12.5px] text-muted">{t('Enregistré')}</span>}
+            <a
+              href="/api/store-pack"
+              download="store-pack.json"
+              className="ms-auto inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[12.5px] text-muted transition-colors hover:text-ink focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-line"
+            >
+              <Download className="h-3.5 w-3.5" strokeWidth={2} />
+              {t('Télécharger la configuration')}
+            </a>
           </div>
         </div>
       </div>

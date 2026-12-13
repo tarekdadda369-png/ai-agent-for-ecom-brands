@@ -21,6 +21,7 @@ import express, { type Request, type Response } from 'express';
 import { ABANDONED_SWEEP_MS, IG_ID, META_GRAPH_BASE, PORT, PROJECT_ROOT, logConfigWarnings } from './config.js';
 import { getSetting, initDb } from './db.js';
 import { getStoreProfile } from './core/store-profile.js';
+import { loadStorePackOnBoot } from './core/store-pack.js';
 import { getStats } from './services/dashboard.js';
 import { recoverPendingBursts, sweepAbandonedDrafts } from './pipeline/dm.js';
 import { recoverPendingWebhookEvents, registerWebhookRoutes } from './pipeline/webhook-inbox.js';
@@ -30,6 +31,7 @@ import { refreshTokensIfNeeded } from './token-refresh.js';
 
 logConfigWarnings();
 initDb({ igId: IG_ID });
+loadStorePackOnBoot();
 
 const app = express();
 app.set('trust proxy', true);

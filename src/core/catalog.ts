@@ -10,6 +10,8 @@
 import { listProducts as listProductRows, type ProductRow } from '../db.js';
 import { currencyLabelAr } from './countries.js';
 import { getStoreProfile } from './store-profile.js';
+import type { Lang } from '../agent/lang.js';
+import { msg } from '../agent/messages.js';
 
 export type Product = {
   id: string;
@@ -151,31 +153,36 @@ export function findProduct(text: string, products: Product[] = getProducts()): 
 }
 
 // ---------------------------------------------------------------------------
-// Formatting (bilingual: Arabic + the store's other language)
+// Formatting — ONE language per reply (the customer's). Labels live in
+// agent/messages.ts so every customer-facing word is in one file.
 // ---------------------------------------------------------------------------
-export function priceLine(p: Product): string {
-  return `${p.price} ${p.currency} — ${p.price} ${currencyLabelAr(p.currency)}`;
+/** The product's name in the customer's language (falls back to English). */
+export function productName(p: Product, lang: Lang): string {
+  if (lang === 'ar' && p.name_ar) return p.name_ar;
+  if (lang === 'fr' && p.name_fr) return p.name_fr;
+  return p.name_en || p.name_ar;
 }
 
-export function formatProduct(p: Product): string {
+export function priceText(price: number, currency: string, lang: Lang): string {
+  return lang === 'ar' ? `${price} ${currencyLabelAr(currency)}` : `${price} ${currency}`;
+}
+
+export function formatProduct(p: Product, lang: Lang): string {
   const profile = getStoreProfile();
   const inStock = availableSizes(p);
   const out = p.sizes.filter((s) => (p.stock[s] ?? 0) === 0);
-  const lines = [
-    p.name_ar && p.name_ar !== p.name_en ? `${p.name_en} — ${p.name_ar}` : p.name_en,
-    `Price: ${p.price} ${p.currency} — السعر: ${p.price} ${currencyLabelAr(p.currency)}`,
-  ];
-  if (p.fabric_en || p.fabric_ar) lines.push(`Fabric: ${[p.fabric_en, p.fabric_ar].filter(Boolean).join(' — ')}`);
+  const lines = [productName(p, lang), `${msg.label.price(lang)}: ${priceText(p.price, p.currency, lang)}`];
+  const fabric = lang === 'ar' ? p.fabric_ar || p.fabric_en : p.fabric_en || p.fabric_ar;
+  if (fabric) lines.push(`${msg.label.fabric(lang)}: ${fabric}`);
   if (p.sizes.length > 0) {
-    lines.push(`Sizes in stock: ${inStock.join(', ') || 'none'}${out.length ? ` (out of stock: ${out.join(', ')})` : ''}`);
+    const outText = out.length ? ` (${msg.label.outOfStock(lang)}: ${out.join(', ')})` : '';
+    lines.push(`${msg.label.sizes(lang)}: ${inStock.join(', ') || msg.label.none(lang)}${outText}`);
   }
-  if (profile.delivery) lines.push(`Delivery: ${profile.delivery}`);
-  lines.push(`Payment: ${profile.payment.join(' · ')}`);
+  if (profile.delivery) lines.push(`${msg.label.delivery(lang)}: ${profile.delivery}`);
+  lines.push(`${msg.label.payment(lang)}: ${profile.payment.join(' · ')}`);
   return lines.join('\n');
 }
 
-export function listProductsText(): string {
-  return getProducts()
-    .map((p) => `• ${p.name_en} — ${p.price} ${p.currency}${p.name_ar && p.name_ar !== p.name_en ? ` (${p.name_ar})` : ''}`)
-    .join('\n');
+export function listProductsText(lang: Lang): string {
+  return getProducts().map((p) => `• ${productName(p, lang)} — ${priceText(p.price, p.currency, lang)}`).join('\n');
 }

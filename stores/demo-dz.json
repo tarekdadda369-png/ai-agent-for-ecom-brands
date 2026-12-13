@@ -1,0 +1,53 @@
+{
+  "storeInfo": {
+    "name": "Lumière Boutique",
+    "country": "DZ",
+    "currency": "DZD",
+    "delivery": "Livraison 58 wilayas — Alger 400 DA, autres wilayas 600–900 DA, 2 à 4 jours. التوصيل لـ 58 ولاية — العاصمة 400 دج، باقي الولايات 600–900 دج، من 2 إلى 4 أيام.",
+    "payment": "Paiement à la livraison — الدفع عند الاستلام",
+    "returns": "Échange possible sous 3 jours si l’article n’a pas été porté. الاستبدال ممكن خلال 3 أيام إذا لم يُلبس المنتج.",
+    "hours": "9h – 21h, 7j/7",
+    "about": "Boutique de mode femme à Oran — abayas, ensembles et pyjamas. Demo store."
+  },
+  "products": [
+    {
+      "id": "abaya-noire-classique",
+      "name_en": "Classic Black Abaya",
+      "name_ar": "عباية سوداء كلاسيك",
+      "name_fr": "Abaya noire classique",
+      "price": 6500,
+      "currency": "DZD",
+      "sizes": ["S", "M", "L", "XL"],
+      "stock": { "S": 3, "M": 5, "L": 4, "XL": 2 },
+      "fabric_en": "Soft crepe",
+      "fabric_ar": "كريب ناعم",
+      "keywords": ["abaya", "عباية", "noire", "سوداء", "classique"]
+    },
+    {
+      "id": "ensemble-satin",
+      "name_en": "Satin Set",
+      "name_ar": "طقم ساتان",
+      "name_fr": "Ensemble satin",
+      "price": 4800,
+      "currency": "DZD",
+      "sizes": ["S", "M", "L"],
+      "stock": { "S": 2, "M": 0, "L": 3 },
+      "fabric_en": "Satin",
+      "fabric_ar": "ساتان",
+      "keywords": ["ensemble", "طقم", "satin", "ساتان"]
+    },
+    {
+      "id": "pyjama-hiver",
+      "name_en": "Winter Pyjamas",
+      "name_ar": "بيجامة شتوية",
+      "name_fr": "Pyjama d’hiver",
+      "price": 3200,
+      "currency": "DZD",
+      "sizes": ["M", "L", "XL"],
+      "stock": { "M": 6, "L": 4, "XL": 1 },
+      "fabric_en": "Warm fleece",
+      "fabric_ar": "صوف دافئ",
+      "keywords": ["pyjama", "بيجامة", "بيجامات", "hiver", "شتوية"]
+    }
+  ]
+}

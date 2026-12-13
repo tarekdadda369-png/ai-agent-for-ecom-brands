@@ -6,7 +6,8 @@
  * Keys are never logged — only the model name and token usage.
  */
 import { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_TRANSCRIBE_MODEL } from '../config.js';
-import { getMessages, getSetting, setSetting } from '../db.js';
+import { getLatestOrderBySender, getMessages, getSetting, setSetting } from '../db.js';
+import type { Lang } from './lang.js';
 import { getProducts } from '../core/catalog.js';
 import { getStoreProfile, numbersInStoreTexts } from '../core/store-profile.js';
 
@@ -37,7 +38,21 @@ export function bumpLlmStats(partial: Partial<LlmStats>): void {
   }
 }
 
-export function buildSystemPrompt(): string {
+const LANG_NAME: Record<Lang, string> = { ar: 'Arabic (in the customer’s own dialect)', fr: 'French', en: 'English' };
+
+/** What the agent knows about THIS customer's order, for the model. */
+function customerContext(conversationId: string): string {
+  try {
+    const order = getLatestOrderBySender(conversationId);
+    if (!order) return 'This customer has no order yet.';
+    const ageH = Math.round((Date.now() - new Date(order.created_at).getTime()) / 3600000);
+    return `This customer's latest order: ${order.product_name ?? ''}${order.size ? ` size ${order.size}` : ''}, status "${order.status}", placed ${ageH}h ago. Do not ask them to order it again.`;
+  } catch {
+    return '';
+  }
+}
+
+export function buildSystemPrompt(lang: Lang = 'ar', conversationId?: string): string {
   const p = getStoreProfile();
   const facts = [
     p.delivery && `Delivery: ${p.delivery}`,
@@ -48,15 +63,17 @@ export function buildSystemPrompt(): string {
   ].filter(Boolean);
   return [
     `You are the sales assistant of "${p.name}", an online store in ${p.country.name_en} that sells on Instagram.`,
-    'Answer in the customer’s language and dialect (Gulf, Egyptian, Levantine, Darija, Modern Standard Arabic, French or English). Be short, warm and direct — one or two short sentences, never a long paragraph.',
+    `Reply ONLY in ${LANG_NAME[lang]} — one language, never a translation underneath. Be short, warm and direct: one or two short sentences.`,
     'STRICT SCOPE — answer ONLY about this store: its products, prices, sizes, stock, delivery, payment and orders. For anything else (news, homework, politics, other stores, general knowledge) politely refuse and steer back to the products.',
     'NEVER invent a price, size, stock level, delivery fee or discount. Only use these facts:',
     'Products:',
     getProducts().map((x) => `- ${x.name_en}${x.name_ar && x.name_ar !== x.name_en ? ` (${x.name_ar})` : ''}: ${x.price} ${x.currency}${x.sizes.length ? `, sizes ${x.sizes.join('/')}, in stock ${JSON.stringify(x.stock)}` : ''}${x.fabric_en ? `, ${x.fabric_en}` : ''}`).join('\n') || '- (no products listed yet)',
     ...facts,
-    'NEVER promise a refund, return or discount — say you will pass it to the store team.',
-    'If the customer wants to order, tell them to write "I want to order" (or "أريد الطلب") and the product name.',
-  ].join('\n');
+    conversationId ? customerContext(conversationId) : '',
+    'You CANNOT change, cancel or refund orders yourself. If the customer asks for something you cannot do (cancel, refund, a complaint, a custom request), say a person from the store will reply, and END your reply with the tag [HANDOFF]. Only use [HANDOFF] in that case.',
+    'NEVER promise a refund, return or discount.',
+    'If the customer wants to order and has no order in progress, tell them to write "I want to order" (Arabic: "أريد الطلب", French: "je veux commander").',
+  ].filter(Boolean).join('\n');
 }
 
 /** Last 6 messages of the conversation (inbound=user, outbound=assistant). */
@@ -119,10 +136,10 @@ export function validateLlmReply(reply: string): boolean {
   return nums.every((n) => allowed.has(n));
 }
 
-export async function aiReply(conversationId: string, text: string): Promise<string | null> {
+export async function aiReply(conversationId: string, text: string, lang: Lang = 'ar'): Promise<string | null> {
   return callLlm({
     model: LLM_MODEL,
-    messages: [{ role: 'system', content: buildSystemPrompt() }, ...conversationHistory(conversationId, text), { role: 'user', content: text }],
+    messages: [{ role: 'system', content: buildSystemPrompt(lang, conversationId) }, ...conversationHistory(conversationId, text), { role: 'user', content: text }],
   });
 }
 
@@ -131,12 +148,13 @@ export async function aiVisionReply(
   conversationId: string,
   caption: string,
   image: { base64: string; mime: string },
+  lang: Lang = 'ar',
 ): Promise<{ reply: string; description: string } | null> {
   const question = 'which product in our catalog is this? Give its price, sizes and delivery, short and friendly.';
   const content = await callLlm({
     model: LLM_MODEL,
     messages: [
-      { role: 'system', content: buildSystemPrompt() },
+      { role: 'system', content: buildSystemPrompt(lang, conversationId) },
       ...conversationHistory(conversationId, caption),
       {
         role: 'user',

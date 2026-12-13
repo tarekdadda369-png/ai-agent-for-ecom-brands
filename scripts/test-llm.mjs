@@ -246,7 +246,7 @@ const ENC_KEY = crypto.randomBytes(32).toString('hex');
 // start from this. `extra` overrides individual vars per instance.
 const serverEnv = (extra = {}) => ({
   ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET,
-  VERIFY_TOKEN, LOG_ONLY: 'true',
+  VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500',
   // Prove the OpenRouter path is used, not OpenAI: no OpenAI key at all.
   OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
   LLM_BASE_URL: STUB_BASE, LLM_API_KEY: 'test-key',
@@ -504,7 +504,7 @@ try {
   await sleep(4000);
   const orderDoneReplies = replyLinesFrom(mark, 'cust-order-1');
   check('47. order burst: size DM completes the order (confirmation reply)',
-    orderDoneReplies.length === 1 && /تم استلام طلبك/.test(orderDoneReplies.join('\n')));
+    orderDoneReplies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(orderDoneReplies.join('\n')));
   r = await api('/api/orders');
   const placed = (r.json?.orders ?? []).find((o) => o.sender === 'cust-order-1');
   check('48. order burst: order stored line-by-line (name Sara Test, phone, Riyadh, M, 620)',
@@ -627,7 +627,7 @@ try {
   const openHumanBefore = (statsBeforeFail.humanQueue ?? []).length;
   const llmAnsweredBeforeFail = statsBeforeFail.llm?.llm_answered ?? 0;
   const isHandoffOrNothing = (replies) =>
-    replies.length === 0 || replies.every((t) => /team will reply|flagged|human|فريقنا/i.test(t));
+    replies.length === 0 || replies.every((t) => /team will reply|store team|flagged|human|فريقنا|فريق المتجر|l’équipe/i.test(t));
 
   // (i) LLM call fails (stub HTTP 500), no rules answer.
   mark = logs.length;
@@ -728,7 +728,7 @@ try {
     // PAGE_ACCESS_TOKEN: sendToMeta refuses to fetch without a token
     // (it bails before the first attempt). The stub ignores auth, so
     // any dummy token lets the send really be attempted against it.
-    env: serverEnv({ PORT: String(PORT3), LOG_ONLY: 'false', META_GRAPH_BASE: STUB_BASE, PAGE_ACCESS_TOKEN: 'test-page-token', STORE_DATA_FILE: STORE_FILE3, DB_PATH: DB_FILE3 }),
+    env: serverEnv({ PORT: String(PORT3), LOG_ONLY: 'false', REPLY_DEBOUNCE_MS: '500', META_GRAPH_BASE: STUB_BASE, PAGE_ACCESS_TOKEN: 'test-page-token', STORE_DATA_FILE: STORE_FILE3, DB_PATH: DB_FILE3 }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs3 = '';
@@ -827,7 +827,7 @@ try {
   // (3) Cancel own order works — English, full order, then cancel.
   const co = await placeOrder('mid-llm-buyco', 'cust-buy-cancel', 'I want to order the black abaya', 'Sara Cancel', '0551112223', 'Riyadh', 'M');
   check('109. buy: cancel own — order placed first (confirmation reply)',
-    co.done.ok200 && co.done.replies.length === 1 && /تم استلام طلبك/.test(co.done.replies.join('\n')));
+    co.done.ok200 && co.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(co.done.replies.join('\n')));
   const coCancel = await buyDm('mid-llm-buyco-5', 'cust-buy-cancel', 'cancel my order');
   check('110. buy: cancel own — reply confirms the cancellation',
     coCancel.ok200 && coCancel.replies.length === 1 && /cancel|إلغاء|ملغي|cancelled/i.test(coCancel.replies.join('\n')));
@@ -852,18 +852,18 @@ try {
   const caAfter = await buyDm('mid-llm-buyca-3', 'cust-buy-cancel-ar', 'بكام العباية؟');
   check('116. buy: cancel Arabic — flow reset (a price question after cancel gets a price reply, not an order step)',
     caAfter.ok200 && caAfter.replies.length === 1 && /620/.test(caAfter.replies.join('\n')) &&
-    !/المقاس|What size|المدينة|Which city/i.test(caAfter.replies.join('\n')));
+    !/ما هو المقاس|What size|ما هي المدينة|Which city/i.test(caAfter.replies.join('\n')));
 
   // (4) Cancel another's order refused (isolation): B has an open
   // order; A (no order) tries to cancel — A must be refused politely
   // and B's order must stay open.
   const isoB = await placeOrder('mid-llm-buyiso-b', 'cust-buy-iso-b', 'I want to order the black abaya', 'Badr Iso', '0552223334', 'Jeddah', 'L');
   check('117. buy: cancel other — B places an order first (confirmation reply)',
-    isoB.done.ok200 && isoB.done.replies.length === 1 && /تم استلام طلبك/.test(isoB.done.replies.join('\n')));
+    isoB.done.ok200 && isoB.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(isoB.done.replies.join('\n')));
   const isoA = await buyDm('mid-llm-buyiso-a-0', 'cust-buy-iso-a', 'cancel order');
   check('118. buy: cancel other — A is refused politely (only your own orders / no order to cancel), no new order started',
     isoA.ok200 && isoA.replies.length === 1 &&
-    /only.*your own|your own order|no order to cancel|ليس لديك طلب|طلباتك فقط/i.test(isoA.replies.join('\n')) &&
+    /only.*your own|your own order|no order to cancel|no current order|ليس لديك طلب|طلباتك فقط/i.test(isoA.replies.join('\n')) &&
     !/اسم|full name/i.test(isoA.replies.join('\n')));
   const isoBOrders = await ordersFor('cust-buy-iso-b');
   const isoAOrders = await ordersFor('cust-buy-iso-a');
@@ -873,10 +873,10 @@ try {
   // (5) Multi-item order: two different products, two recorded orders.
   const mi = await placeOrder('mid-llm-buymi-1', 'cust-buy-multi', 'I want to order the black abaya', 'Maha Multi', '0553334445', 'Riyadh', 'M');
   check('120. buy: multi-item — first order placed (confirmation reply)',
-    mi.done.ok200 && mi.done.replies.length === 1 && /تم استلام طلبك/.test(mi.done.replies.join('\n')));
+    mi.done.ok200 && mi.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(mi.done.replies.join('\n')));
   const mi2 = await placeOrder('mid-llm-buymi-2', 'cust-buy-multi', 'I want to order the embroidered abaya', 'Maha Multi', '0553334445', 'Riyadh', 'M');
   check('121. buy: multi-item — second order placed (confirmation reply)',
-    mi2.done.ok200 && mi2.done.replies.length === 1 && /تم استلام طلبك/.test(mi2.done.replies.join('\n')));
+    mi2.done.ok200 && mi2.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(mi2.done.replies.join('\n')));
   const miOrders = await ordersFor('cust-buy-multi');
   check('122. buy: multi-item — both items recorded (two orders, different products)',
     miOrders.length === 2 &&
@@ -888,7 +888,7 @@ try {
   // to L" must update the recorded order and confirm the new size.
   const cs = await placeOrder('mid-llm-buycs', 'cust-buy-size', 'I want to order the black abaya', 'Sara Size', '0554445556', 'Riyadh', 'M');
   check('123. buy: change size — order placed with size M first (confirmation reply)',
-    cs.done.ok200 && cs.done.replies.length === 1 && /تم استلام طلبك/.test(cs.done.replies.join('\n')));
+    cs.done.ok200 && cs.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(cs.done.replies.join('\n')));
   const csChange = await buyDm('mid-llm-buycs-5', 'cust-buy-size', 'change size to L');
   check('124. buy: change size — reply confirms the new size L',
     csChange.ok200 && csChange.replies.length === 1 && /changed|تم تغيير|new size|المقاس الجديد/i.test(csChange.replies.join('\n')));
@@ -921,7 +921,7 @@ try {
   // second shippable order.
   const du = await placeOrder('mid-llm-buydu-1', 'cust-buy-dup', 'I want to order the black abaya', 'Sara Dup', '0555556667', 'Riyadh', 'M');
   check('130. buy: duplicate — first order placed (confirmation reply)',
-    du.done.ok200 && du.done.replies.length === 1 && /تم استلام طلبك/.test(du.done.replies.join('\n')));
+    du.done.ok200 && du.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(du.done.replies.join('\n')));
   const du2 = await placeOrder('mid-llm-buydu-2', 'cust-buy-dup', 'I want to order the black abaya', 'Sara Dup', '0555556667', 'Riyadh', 'M');
   const du2All = [du2.start, du2.nameStep, du2.phoneStep, du2.cityStep, du2.done].map((s) => s.replies.join('\n')).join('\n');
   check('131. buy: duplicate — the second order flow asks "did you order twice?" (or equivalent)',
@@ -934,10 +934,10 @@ try {
   // status and never another sender's order (isolation).
   const tx = await placeOrder('mid-llm-buytx-1', 'cust-buy-track-x', 'I want to order the black abaya', 'Sara Track', '0556667778', 'Riyadh', 'M');
   check('133. buy: order status — X places an order first (confirmation reply)',
-    tx.done.ok200 && tx.done.replies.length === 1 && /تم استلام طلبك/.test(tx.done.replies.join('\n')));
+    tx.done.ok200 && tx.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(tx.done.replies.join('\n')));
   const ty = await placeOrder('mid-llm-buytx-2', 'cust-buy-track-y', 'I want to order the embroidered abaya', 'Yara Track', '0557778889', 'Jeddah', 'M');
   check('134. buy: order status — Y places a different order first (confirmation reply)',
-    ty.done.ok200 && ty.done.replies.length === 1 && /تم استلام طلبك/.test(ty.done.replies.join('\n')));
+    ty.done.ok200 && ty.done.replies.length === 1 && /تم استلام طلبك|Order received|Commande reçue/.test(ty.done.replies.join('\n')));
   const txAsk = await buyDm('mid-llm-buytx-3', 'cust-buy-track-x', 'where is my order?');
   check('135. buy: order status — X gets the status of their own order (not a new-order prompt)',
     txAsk.ok200 && txAsk.replies.length === 1 &&

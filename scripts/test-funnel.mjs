@@ -71,7 +71,7 @@ const comment = (id, username, text) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE, SEED_PASSWORD: 'demo-1234' },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', OPENAI_API_KEY: '', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE, SEED_PASSWORD: 'demo-1234' },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -154,7 +154,7 @@ try {
   s = await getStats();
   check('7a. refund DM -> 200', r.status === 200);
   check('7b. open human queue 1 -> 2', s.stats.openHuman === 2);
-  check('7c. human handoff in logs', logs.includes('flagged this for our team') || logs.includes('فريقنا'));
+  check('7c. human handoff in logs', /store team|فريق المتجر|l’équipe du magasin/.test(logs));
 
   // 8. Panel renders the live numbers.
   // /panel is behind login since the LLM upgrade (gap review G18) —

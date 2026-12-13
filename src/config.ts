@@ -37,6 +37,9 @@ export const LLM_TRANSCRIBE_MODEL = env.LLM_TRANSCRIBE_MODEL ?? 'qwen/qwen3.8-om
 export const VELOCITY_WINDOW_MS = Number(env.VELOCITY_WINDOW_MS ?? 10 * 60 * 1000);
 export const DUPLICATE_WINDOW_MS = Number(env.DUPLICATE_WINDOW_MS ?? 60 * 60 * 1000);
 export const ABANDONED_SWEEP_MS = Number(env.ABANDONED_SWEEP_MS ?? 15 * 60 * 1000);
+/** How long a lone DM waits for a second message before the reply goes out
+ *  (people often send "done" then "??" a second apart: one reply, not two). */
+export const REPLY_DEBOUNCE_MS = Number(env.REPLY_DEBOUNCE_MS ?? 1500);
 export const ABANDONED_IDLE_MS = Number(env.ABANDONED_IDLE_MS ?? 30 * 60 * 1000);
 export const MAX_INVALID_NAME = 3;
 export const MAX_INVALID_PHONE = 3;

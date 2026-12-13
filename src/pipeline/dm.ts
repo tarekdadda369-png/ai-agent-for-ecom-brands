@@ -9,18 +9,20 @@
  *  - Fail-safe: no usable answer, a send failure or a closed 24h window
  *    puts the chat in the human queue — never an invented reply.
  */
-import { ABANDONED_IDLE_MS } from '../config.js';
+import { ABANDONED_IDLE_MS, REPLY_DEBOUNCE_MS } from '../config.js';
 import {
   addMessage, ensureConversation, getConversation, getLastInbound, getMessages, kvDeleteExpired,
   messageExistsByMid, updateMessageText, type MessageRow,
 } from '../db.js';
 import type { OrderDraft, PersistedBurst } from '../context-store.js';
 import { agentStopped, isOwnAccount, resolveIgId } from '../core/account.js';
-import { findProduct, getProducts } from '../core/catalog.js';
+import { findProduct, getProducts, listProductsText, productName } from '../core/catalog.js';
 import { ctx } from '../core/context.js';
 import { flagHuman } from '../core/human.js';
 import { aiReply, aiVisionReply, bumpLlmStats, llmEnabled, transcribeAudio, validateLlmReply } from '../agent/llm.js';
-import { REFUND_WORDS, genericFallbackReply, humanHandoffReply, isArabic, rememberLastProduct, ruleBasedReply } from '../agent/rules.js';
+import { REFUND_WORDS, genericFallbackReply, humanHandoffReply, pendingQuestionFor, rememberLastProduct, ruleBasedReply } from '../agent/rules.js';
+import { savedLang } from '../agent/lang.js';
+import { msg } from '../agent/messages.js';
 import { downloadAttachment, sendDirectMessage } from '../channels/instagram.js';
 
 type Attachment = { type: string; payload?: { url?: string; sticker_id?: string | number } };
@@ -66,8 +68,6 @@ function filterEvent(entry: any): FilterResult {
 // ---------------------------------------------------------------------------
 // DM reply pipeline — rules first, LLM only when rules have no answer.
 // ---------------------------------------------------------------------------
-const VOICE_TYPE_INSTEAD_REPLY =
-  'عذراً، لم أستطع سماع الرسالة الصوتية — هل يمكنك كتابتها نصاً؟ 🙏\nSorry, I couldn’t hear the voice message — could you type it as text instead? 🙏';
 
 /** Meta only allows free-form replies within 24h of the customer's last message. */
 export function within24h(conversationId: string): boolean {
@@ -126,7 +126,7 @@ async function sendAutoReply(convId: string, sender: string, reply: string): Pro
 // machine advances line by line), but the reply is held: at flush, a
 // burst that rules fully answered sends its LATEST rule reply, and a
 // burst with anything rules could not answer gets ONE combined LLM call.
-const DETECT_MS = 500;
+const DETECT_MS = REPLY_DEBOUNCE_MS;
 const BURST_MS = 2500;
 type PendingBurst = {
   sender: string; convId: string;
@@ -262,7 +262,7 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
     if (cur.count >= 10) {
       flagHuman(burst.sender, combined, 'other', 'sender sent 10+ LLM questions in an hour — possible spam/flood');
       console.log(`[spam] ${burst.sender}: LLM cap reached (10/hour) — flagged for a human, short handoff sent.`);
-      const handoff = humanHandoffReply(isArabic(combined));
+      const handoff = humanHandoffReply(await savedLang(burst.sender));
       console.log(`[reply] To ${burst.sender}: ${JSON.stringify(handoff)}`);
       if ((await sendAutoReply(burst.convId, burst.sender, handoff)) === 'send-failed') {
         flagSendFailed(burst.sender, handoff);
@@ -273,7 +273,7 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
     llmCallsBySender.set(burst.sender, cur);
     let reply: string | null = null;
     if (burst.image) {
-      const vision = await aiVisionReply(burst.sender, combined, burst.image);
+      const vision = await aiVisionReply(burst.sender, combined, burst.image, await savedLang(burst.sender));
       if (vision) {
         reply = vision.reply;
         if (burst.photoMessageId) {
@@ -287,7 +287,15 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
         console.log(`[photo] Vision failed for ${burst.sender} — falling back to the text LLM.`);
       }
     }
-    if (!reply && combined) reply = await aiReply(burst.sender, combined);
+    if (!reply && combined) reply = await aiReply(burst.sender, combined, await savedLang(burst.sender));
+    // The model asked for a human ([HANDOFF]): flag it for real, so the
+    // agent never says "I'll tell the team" without anyone being told.
+    if (reply && /\[HANDOFF\]/i.test(reply)) {
+      reply = reply.replace(/\s*\[HANDOFF\]\s*/gi, ' ').trim();
+      flagHuman(burst.sender, combined, 'custom', 'The AI could not handle this request and handed it to a human.');
+      console.log(`[handoff] AI handed ${burst.sender} to a human.`);
+      if (!reply) reply = humanHandoffReply(await savedLang(burst.sender));
+    }
     if (reply && !validateLlmReply(reply)) {
       flagHuman(burst.sender, combined, 'custom', 'LLM reply failed price validation (mentions a price not in the catalog) — flagged for a human instead of sending it.');
       console.log(`[gap] LLM reply failed price validation for ${burst.sender} — flagged for human.`);
@@ -299,7 +307,7 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
       // a human and send only the short handoff message.
       flagHuman(burst.sender, combined, 'custom', 'LLM gave no usable reply and rules had no answer — flagged for a human instead of inventing one.');
       console.log(`[gap] LLM gave no usable reply for ${burst.sender} — flagged for human, handoff sent.`);
-      const handoff = humanHandoffReply(isArabic(combined));
+      const handoff = humanHandoffReply(await savedLang(burst.sender));
       console.log(`[reply] To ${burst.sender}: ${JSON.stringify(handoff)}`);
       if ((await sendAutoReply(burst.convId, burst.sender, handoff)) === 'send-failed') {
         flagSendFailed(burst.sender, handoff);
@@ -318,7 +326,7 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
   // the latest one. The order state machine already advanced line by
   // line at receipt, so the latest reply is the next question (or the
   // order confirmation) — never a stale earlier question.
-  const ruleReply = burst.ruleReply ?? genericFallbackReply();
+  const ruleReply = burst.ruleReply ?? genericFallbackReply(await savedLang(burst.sender));
   bumpLlmStats({ rules_answered: 1 });
   console.log(`[rules] answered ${burst.sender} (zero LLM cost)`);
   console.log(`[reply] To ${burst.sender}: ${JSON.stringify(ruleReply)}`);
@@ -362,20 +370,31 @@ async function flagUnsupportedAttachment(entry: any, reason: string): Promise<vo
   } catch {
     /* already stored by a concurrent delivery */
   }
+  const lang = await savedLang(sender);
+  // A shared post / reel / product card is the customer pointing at a
+  // product ("this one!") — not a problem for a human. Keep the order
+  // going if one is in progress, otherwise ask which product it is.
+  if (kind.split(',').some((k) => SHARED_POST_KINDS.has(k.trim()))) {
+    const next = await pendingQuestionFor(sender, lang).catch(() => null);
+    const reply = next ?? msg.sharedPost(lang, listProductsText(lang));
+    console.log(`[share] ${sender} shared a post (${kind}) — ${next ? 're-asked the pending order question' : 'asked which product'}.`);
+    await queueReply(sender, conv.id, { ruleReply: reply, needsLlm: false }).catch(() => undefined);
+    return;
+  }
   flagHuman(sender, text, 'other', `Unsupported attachment (${kind}) in DM — flagged for a human instead of dropping it.`);
   console.log(`[gap] Unsupported attachment (${kind}) from ${sender} stored and flagged for a human.`);
   // Acknowledge briefly so the customer is not left hanging — the human
   // takes it from here. Goes through the normal debounce (one reply).
-  // The test suite accepts a handoff-style reply (or none) for these.
   try {
-    await queueReply(sender, conv.id, {
-      ruleReply: 'Thanks — a human from the store will look at this shortly 🙏\nشكراً — سيرد عليك شخص من المتجر قريباً.',
-      needsLlm: false,
-    });
+    await queueReply(sender, conv.id, { ruleReply: msg.unsupportedAttachment(lang), needsLlm: false });
   } catch {
     /* acknowledgement is best-effort — the message is stored + flagged */
   }
 }
+
+/** Attachment types Instagram uses when a customer shares a post, a reel
+ *  or a product card into the chat. */
+const SHARED_POST_KINDS = new Set(['share', 'ig_reel', 'reel', 'template', 'fallback', 'ig_post', 'post']);
 
 /** A duplicate mid means this message was already stored. Normally the
  *  reply is already queued or sent — but if the server crashed between
@@ -530,7 +549,7 @@ export async function handleDm(entry: any): Promise<void> {
   // goes through the debounce so a burst still gets one reply.
   if (transcriptionFailed) {
     console.log(`[voice] Transcription failed for ${sender} — asking them to type instead.`);
-    await queueReply(sender, conv.id, { ruleReply: VOICE_TYPE_INSTEAD_REPLY, needsLlm: false });
+    await queueReply(sender, conv.id, { ruleReply: msg.voiceTypeInstead(await savedLang(sender)), needsLlm: false });
     return;
   }
 
@@ -607,10 +626,8 @@ export async function sweepAbandonedDrafts(): Promise<void> {
         continue;
       }
       const p = getProducts().find((x) => x.id === draft.productId);
-      const reminder = [
-        `Still there? 🙂 You were ordering ${p ? p.name_en : 'a product'} — reply with the next detail and I'll complete your order.`,
-        `ما زلت هنا؟ 🙂 كنت تطلب ${p ? p.name_ar : 'منتجاً'} — أرسل التفاصيل التالية وسأكمل طلبك.`,
-      ].join('\n');
+      const lang = await savedLang(sender);
+      const reminder = msg.abandonedReminder(lang, p ? productName(p, lang) : '…');
       const result = await sendAutoReply(sender, sender, reminder);
       if (result === 'sent') {
         draft.remindedAt = new Date().toISOString();

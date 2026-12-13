@@ -61,7 +61,7 @@ const receipt = (kind) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';
@@ -108,7 +108,7 @@ try {
   check('2. echo filtered (is_echo)', logs.includes('is_echo'));
   check('3. delivery receipt filtered', logs.includes('delivery receipt'));
   check('4. duplicate filtered (duplicate mid)', logs.includes('duplicate mid mid-dup-1'));
-  check('5. refund flagged for human (no auto-promise)', logs.includes('flagged this for our team') || logs.includes('فريقنا'));
+  check('5. refund flagged for human (no auto-promise)', /store team|فريق المتجر|l’équipe du magasin/.test(logs));
   check('6. DM to different IG account ignored', logs.includes('different IG account 888'));
   check('7. IG_APP_SECRET signature accepted (620 SAR reply)', logs.includes('[inbox] From cust-7'));
   check('dry-run: no real Meta send attempted', !logs.includes('graph.instagram.com/v21.0') || logs.includes('[DRY RUN]'));
