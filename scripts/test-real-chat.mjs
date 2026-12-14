@@ -43,7 +43,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
   env: {
-    ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500',
+    ...process.env, PORT: String(PORT), APP_SECRET: SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000',
     OPENAI_API_KEY: '', LLM_API_KEY: '', IG_ID: '999', DB_PATH: DB_FILE, STORE_DATA_FILE: STORE_FILE,
     SEED_DEMO: 'false', STORE_PACK: 'demo-dz',
   },
@@ -69,7 +69,7 @@ async function dm(sender, text, waitMs = 1400) {
 }
 async function share(sender, waitMs = 1400) {
   const mark = logs.length;
-  await post(sender, { attachments: [{ type: 'template', payload: { generic: { elements: [{ title: 'Post' }] } } }] });
+  await post(sender, { attachments: [{ type: 'share', payload: { url: 'https://www.instagram.com/p/abc/' } }] });
   await sleep(waitMs);
   return replies(mark, sender);
 }
@@ -94,9 +94,17 @@ try {
   check('2. name (neutral text) keeps French → asks the phone', /téléphone/i.test(r) && !ARABIC.test(r), r);
   r = await dm(S, '0564784502');
   check('3. Algerian phone accepted → asks the city (Oran in examples)', /Dans quelle ville/.test(r) && /Oran/.test(r), r);
+  {
+    // Instagram adds its own "WhatsApp" card (type template) after a typed phone number.
+    const mark = logs.length;
+    await post(S, { attachments: [{ type: 'template', payload: { generic: { elements: [{ title: 'WhatsApp' }] } } }] });
+    await sleep(1400);
+    check('3b. Instagram auto card after the phone → ignored: no reply, no human flag',
+      replies(mark, S) === '' && /Instagram auto card \(template\)/.test(logs.slice(mark)) && !/Unsupported attachment/.test(logs.slice(mark)), logs.slice(mark));
+  }
   r = await share(S);
   check('4. shared post mid-order → re-asks the city, no human hand-off', /Dans quelle ville/.test(r) && !/équipe|personne du magasin/.test(r), r);
-  check('4b. shared post not flagged as unsupported', !new RegExp(`Unsupported attachment \\(template\\) from ${S}`).test(logs));
+  check('4b. shared post not flagged as unsupported', !new RegExp(`Unsupported attachment \\(share\\) from ${S}`).test(logs));
   r = await dm(S, 'oran');
   check('5. city → asks the size', /Quelle taille/.test(r), r);
   r = await dm(S, 'M');

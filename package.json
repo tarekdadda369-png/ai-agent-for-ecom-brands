@@ -23,7 +23,7 @@
     "build:all": "npm run build && npm --prefix frontend install && npm --prefix frontend run build && sh scripts/install-litestream.sh",
     "dev": "tsx src/index.ts",
     "start": "sh scripts/start.sh",
-    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying && npm run test:democlear && npm run test:realchat",
+    "test": "npm run test:webhooks && npm run test:funnel && npm run test:v2 && npm run test:llm && npm run test:inbox && npm run test:buying && npm run test:democlear && npm run test:realchat && npm run test:agent",
     "test:buying": "node scripts/test-buying.mjs",
     "test:democlear": "node scripts/test-demo-clear.mjs",
     "test:funnel": "node scripts/test-funnel.mjs",
@@ -32,7 +32,8 @@
     "test:webhooks": "node scripts/test-webhooks.mjs",
     "test:v2": "node scripts/test-v2-api.mjs",
     "start:node": "node dist/index.js",
-    "test:realchat": "node scripts/test-real-chat.mjs"
+    "test:realchat": "node scripts/test-real-chat.mjs",
+    "test:agent": "node scripts/test-agent.mjs"
   },
   "type": "module",
   "version": "2.0.0"

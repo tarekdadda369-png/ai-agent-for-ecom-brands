@@ -18,7 +18,9 @@ export type OrderStage =
   | 'awaiting_phone'
   | 'awaiting_city'
   | 'awaiting_size'
-  | 'awaiting_duplicate_confirm';
+  | 'awaiting_duplicate_confirm'
+  /** Everything collected (AI agent): waiting for the customer's "yes". */
+  | 'awaiting_confirm';
 
 /** One customer's in-progress order. `updatedAt` is the last time the
  *  customer sent a message that moved the order (drives the abandoned
@@ -50,6 +52,8 @@ export interface PersistedBurst {
   image: { base64: string; mime: string } | null;
   photoMessageId: number | null;
   burstMode: boolean;
+  /** When the first message of the burst arrived (caps the total wait). */
+  firstAt?: string;
   updatedAt: string;
 }
 

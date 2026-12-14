@@ -238,6 +238,10 @@ export function pendingQuestion(draft: OrderDraft, lang: Lang): string {
   if (draft.stage === 'awaiting_city') return cityQuestion(lang);
   if (draft.stage === 'awaiting_size') return sizeQuestion(p, lang);
   if (draft.stage === 'awaiting_duplicate_confirm') return duplicateQuestion(draft, lang);
+  if (draft.stage === 'awaiting_confirm') {
+    const summary = [p ? productName(p, lang) : '', draft.size, p ? priceText(p.price, p.currency, lang) : '', draft.name, draft.phone, draft.city].filter(Boolean).join(' · ');
+    return msg.confirmOrder(lang, summary);
+  }
   return '';
 }
 
@@ -260,7 +264,7 @@ function orderProductName(order: OrderRow, lang: Lang): string {
 }
 
 /** "oran" → "Oran", "el bayadh" → "El Bayadh" (Latin only; Arabic unchanged). */
-function tidyCity(raw: string): string {
+export function tidyCity(raw: string): string {
   return raw.trim().replace(/\s+/g, ' ').replace(/(^|[\s-])([a-zà-ÿ])/g, (_m, sep: string, c: string) => sep + c.toUpperCase());
 }
 
@@ -556,13 +560,12 @@ function handleReturns(sender: string, text: string, lang: Lang): string | null 
  *    inside VELOCITY_WINDOW_MS
  *  - refused history: this phone refused a delivery before
  *  Any flag → status 'needs_review' + human queue, never auto-shipped. */
-async function completeOrder(sender: string, draft: OrderDraft, size: string, lang: Lang): Promise<string> {
+/** Save the order from a complete draft (shared by the rules and the AI's
+ *  place_order tool, so both run the same fake-order checks). Null when the
+ *  product is gone from the catalog. Drops the draft on success. */
+export async function createOrderFromDraft(sender: string, draft: OrderDraft, size: string): Promise<{ id: string; status: 'new' | 'needs_review'; product: Product; flags: string[] } | null> {
   const p = getProducts().find((x) => x.id === draft.productId);
-  if (!p) {
-    flagHuman(sender, size, 'custom', 'Order completed but the product is no longer in the catalog — flagged for a human.');
-    await dropDraft(sender);
-    return msg.handoff(lang);
-  }
+  if (!p) return null;
   const price = p.price;
   const flags: string[] = [];
   const windowStart = new Date(Date.now() - VELOCITY_WINDOW_MS).toISOString();
@@ -585,7 +588,6 @@ async function completeOrder(sender: string, draft: OrderDraft, size: string, la
   }
   const status = flags.length > 0 ? 'needs_review' : 'new';
   const id = `ord-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-  const payment = draft.payment ?? getStoreProfile().payment.join(' / ');
   insertOrder({
     id, customer: draft.name ?? sender, sender, productId: p.id, productName: p.name_en,
     size, city: draft.city ?? '', name: draft.name ?? '', phone, price, currency: p.currency,
@@ -604,12 +606,33 @@ async function completeOrder(sender: string, draft: OrderDraft, size: string, la
     flagHuman(sender, `Order ${p.name_en} (${size}) — ${draft.name ?? ''}, ${phone}, ${draft.city ?? ''}`, 'custom', reason);
     console.log(`[fake-order] Order ${id} for ${sender} flagged needs_review: ${flags.join('; ')}`);
   }
+  console.log(`[order] Order ${id} saved for ${sender} (${status}).`);
   await dropDraft(sender);
+  return { id, status, product: p, flags };
+}
+
+/** A same-product order from this sender that is still live, inside the duplicate window. */
+export function findDuplicateOrder(sender: string, productId: string | undefined): OrderRow | undefined {
+  const dupWindowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
+  return listOrdersBySender(sender).find(
+    (o) => o.product_id === productId && ['new', 'confirmed', 'needs_review', 'shipped'].includes(o.status) && o.created_at >= dupWindowStart,
+  );
+}
+
+async function completeOrder(sender: string, draft: OrderDraft, size: string, lang: Lang): Promise<string> {
+  const created = await createOrderFromDraft(sender, draft, size);
+  if (!created) {
+    flagHuman(sender, size, 'custom', 'Order completed but the product is no longer in the catalog — flagged for a human.');
+    await dropDraft(sender);
+    return msg.handoff(lang);
+  }
+  const p = created.product;
+  const payment = draft.payment ?? getStoreProfile().payment.join(' / ');
   const receipt = msg.orderReceived(lang, {
-    product: productName(p, lang), size, price: priceText(price, p.currency, lang),
-    name: draft.name ?? '', phone, city: draft.city ?? '', payment,
+    product: productName(p, lang), size, price: priceText(p.price, p.currency, lang),
+    name: draft.name ?? '', phone: draft.phone ?? '', city: draft.city ?? '', payment,
   });
-  return status === 'needs_review' ? `${receipt}\n${msg.orderUnderReview(lang)}` : receipt;
+  return created.status === 'needs_review' ? `${receipt}\n${msg.orderUnderReview(lang)}` : receipt;
 }
 
 /** The size answer: validate, check stock, check for a duplicate order,
@@ -627,10 +650,7 @@ async function handleSizeAnswer(sender: string, draft: OrderDraft, sizeRaw: stri
   if ((p.stock[size] ?? 0) <= 0) return msg.sizeOutOfStock(lang, size, avail);
   // Duplicate: same sender + same product, still live, inside the window —
   // ask "did you order twice?" instead of recording a second order.
-  const dupWindowStart = new Date(Date.now() - DUPLICATE_WINDOW_MS).toISOString();
-  const dup = listOrdersBySender(sender).find(
-    (o) => o.product_id === p.id && ['new', 'confirmed', 'needs_review', 'shipped'].includes(o.status) && o.created_at >= dupWindowStart,
-  );
+  const dup = findDuplicateOrder(sender, p.id);
   if (dup) {
     draft.size = size;
     draft.stage = 'awaiting_duplicate_confirm';
@@ -749,6 +769,15 @@ export async function ruleBasedReply(sender: string, text: string): Promise<stri
   if (state.stage === 'awaiting_size') {
     return handleSizeAnswer(sender, state, text, lang);
   }
+  if (state.stage === 'awaiting_confirm') {
+    // Left by the AI agent (all details collected) when the AI is down now.
+    if (saidYes(t)) return completeOrder(sender, state, state.size ?? '', lang);
+    if (saidNo(t) || hasCancelWord(text)) {
+      await dropDraft(sender);
+      return msg.draftCancelled(lang);
+    }
+    return pendingQuestion(state, lang);
+  }
   if (state.stage === 'awaiting_duplicate_confirm') {
     if (saidYes(t)) return completeOrder(sender, state, state.size ?? '', lang);
     if (saidNo(t) || hasCancelWord(text)) {
@@ -768,6 +797,28 @@ export async function ruleBasedReply(sender: string, text: string): Promise<stri
   }
 
   // No specific rule matched — return null so the caller can try the LLM.
+  return null;
+}
+
+/** Only "thank you" words — NOT "ok / done / تم", which depend on context
+ *  ("تم" = done, "تم ؟؟" = is it done?) and go to the AI. */
+const PURE_THANKS_RE = /^(thanks?|thank you|thx|merci( beaucoup)?|شكرا|شكراً|مشكور|يعطيك العافية|بارك الله فيك|saha|sahit|choukran|chokran|shukran|mrc)[\s!.🙏❤️🤍👍😊]*$/i;
+const GREETING_TAIL = /^[\s!.,،👋🙏😊🌸❤️🤍]*$/u;
+
+/**
+ * AI mode (AGENT_MODE=llm): the ONLY messages answered by a fixed template —
+ * a bare greeting or a bare "thank you" when no order is in progress.
+ * Everything else (questions, orders, "تم ؟؟", typos…) goes to the AI.
+ */
+export async function simpleReply(sender: string, text: string): Promise<string | null> {
+  const t = text.toLowerCase().trim();
+  if (!t) return null;
+  const draft = await loadDraft(sender);
+  if (draft.stage !== 'idle') return null;
+  const lang = await resolveLang(sender, text);
+  if (PURE_THANKS_RE.test(t)) return thanksReply(sender, t, lang);
+  const greeting = GREETINGS.find((w) => t.startsWith(w) && GREETING_TAIL.test(t.slice(w.length)));
+  if (greeting) return msg.welcome(lang, getStoreProfile().name, listProductsText(lang));
   return null;
 }
 

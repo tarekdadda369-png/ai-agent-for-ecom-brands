@@ -5,7 +5,7 @@
  * validateLlmReply), never promise a refund. Temperature 0.3, max 300 tokens.
  * Keys are never logged — only the model name and token usage.
  */
-import { LLM_API_KEY, LLM_BASE_URL, LLM_MODEL, LLM_TRANSCRIBE_MODEL } from '../config.js';
+import { LLM_API_KEY, LLM_BASE_URL, LLM_FALLBACK_MODEL, LLM_MODEL, LLM_REASONING, LLM_TRANSCRIBE_MODEL } from '../config.js';
 import { getLatestOrderBySender, getMessages, getSetting, setSetting } from '../db.js';
 import type { Lang } from './lang.js';
 import { getProducts } from '../core/catalog.js';
@@ -120,18 +120,90 @@ async function callLlm(opts: { model: string; messages: unknown[] }): Promise<st
   }
 }
 
+// ---------------------------------------------------------------------------
+// Tool-calling client for the agent (agent.ts) — with resilience:
+//   retry the main model (backoff 1s, 3s) on 429 / 5xx / timeout / network,
+//   then try LLM_FALLBACK_MODEL (another company) once, then give up (null)
+//   so the caller can use the backup rules. 4xx other than 429 never retries
+//   (a bad request stays bad).
+// ---------------------------------------------------------------------------
+export type ToolCall = { id: string; type: 'function'; function: { name: string; arguments: string } };
+export type ChatMessage =
+  | { role: 'system' | 'user'; content: string | unknown[] }
+  | { role: 'assistant'; content: string | null; tool_calls?: ToolCall[] }
+  | { role: 'tool'; tool_call_id: string; content: string };
+export type ToolSpec = { type: 'function'; function: { name: string; description: string; parameters: Record<string, unknown> } };
+
+const RETRY_DELAYS_MS = [1000, 3000];
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function chatOnce(model: string, messages: ChatMessage[], tools?: ToolSpec[]): Promise<{ ok: true; message: { content?: string | null; tool_calls?: ToolCall[] } } | { ok: false; retryable: boolean }> {
+  try {
+    const body: Record<string, unknown> = { model, messages, temperature: 0.3, max_tokens: 400 };
+    if (tools?.length) body.tools = tools;
+    if (LLM_REASONING) body.reasoning = { effort: LLM_REASONING };
+    const started = Date.now();
+    const res = await fetch(`${LLM_BASE_URL}/chat/completions`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${LLM_API_KEY}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(30000),
+    });
+    if (!res.ok) {
+      console.warn(`[llm] ${model} failed (${res.status}).`);
+      return { ok: false, retryable: res.status === 429 || res.status >= 500 };
+    }
+    const data = (await res.json()) as {
+      choices?: { message?: { content?: string | null; tool_calls?: ToolCall[] } }[];
+      usage?: { prompt_tokens?: number; completion_tokens?: number };
+    };
+    const usage = data.usage ?? {};
+    bumpLlmStats({ llm_calls: 1, llm_input_tokens: usage.prompt_tokens ?? 0, llm_output_tokens: usage.completion_tokens ?? 0 });
+    console.log(`[llm] model=${model} in=${usage.prompt_tokens ?? '?'} out=${usage.completion_tokens ?? '?'} ms=${Date.now() - started}`);
+    const message = data.choices?.[0]?.message;
+    if (!message) return { ok: false, retryable: true };
+    return { ok: true, message };
+  } catch (err) {
+    console.warn(`[llm] ${model} error:`, (err as Error)?.message ?? err);
+    return { ok: false, retryable: true };
+  }
+}
+
+/** One assistant turn (text and/or tool calls), or null when every model failed. */
+export async function chatWithTools(messages: ChatMessage[], tools?: ToolSpec[]): Promise<{ content?: string | null; tool_calls?: ToolCall[]; model: string } | null> {
+  if (!LLM_API_KEY) return null;
+  for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
+    const r = await chatOnce(LLM_MODEL, messages, tools);
+    if (r.ok) return { ...r.message, model: LLM_MODEL };
+    if (!r.retryable || attempt === RETRY_DELAYS_MS.length) break;
+    await sleep(RETRY_DELAYS_MS[attempt]);
+  }
+  if (LLM_FALLBACK_MODEL && LLM_FALLBACK_MODEL !== LLM_MODEL) {
+    console.warn(`[llm] main model failed — trying the fallback model ${LLM_FALLBACK_MODEL}.`);
+    const r = await chatOnce(LLM_FALLBACK_MODEL, messages, tools);
+    if (r.ok) return { ...r.message, model: LLM_FALLBACK_MODEL };
+  }
+  return null;
+}
+
 /**
- * A number that looks like a price must be a real catalog price or a number
- * from the store's own texts (delivery fees). 3–4 digit numbers are checked,
- * plus 1–2 digit numbers followed by a currency word. An invented price →
- * the reply goes to a human instead of the customer.
+ * Price guard: every number in the reply that looks like a price must be a
+ * catalog price, a number from the store's own texts (delivery fees), a
+ * price + fee total, or a number the model was GIVEN (knownText: the prompt,
+ * the customer's messages — so repeating a phone number is fine).
+ * "6 500" / "6,500" / "6.500" are read as 6500. Fails → a human, not the customer.
  */
-export function validateLlmReply(reply: string): boolean {
-  const allowed = new Set<number>([...getProducts().map((p) => p.price), ...numbersInStoreTexts()]);
-  const currencyWords = 'SAR|AED|KWD|QAR|BHD|OMR|EGP|JOD|IQD|MAD|DZD|TND|LYD|USD|ريال|درهم|دينار|جنيه|ر\\.س|riyal|dirham|dinar|pound';
+export function validateLlmReply(reply: string, knownText = ''): boolean {
+  const join = (t: string) => t.replace(/(\d{1,3})[ ,.\u202f\u00a0](\d{3})(?!\d)/g, '$1$2');
+  const prices = getProducts().map((p) => p.price);
+  const fees = numbersInStoreTexts();
+  const allowed = new Set<number>([...prices, ...fees, ...prices.flatMap((p) => fees.map((f) => p + f))]);
+  for (const m of join(knownText).matchAll(/\d+/g)) allowed.add(Number(m[0]));
+  const currencyWords = 'SAR|AED|KWD|QAR|BHD|OMR|EGP|JOD|IQD|MAD|DZD|DA|TND|LYD|USD|ريال|درهم|دينار|دج|جنيه|ر\\.س|riyal|dirham|dinar|pound';
+  const text = join(reply);
   const nums = [
-    ...[...reply.matchAll(/(\d{3,4})/g)].map((m) => Number(m[1])),
-    ...[...reply.matchAll(new RegExp(`(\\d{1,2})\\s*(${currencyWords})`, 'gi'))].map((m) => Number(m[1])),
+    ...[...text.matchAll(/(?<![\d+])(\d{3,6})(?!\d)/g)].map((m) => Number(m[1])),
+    ...[...text.matchAll(new RegExp(`(?<!\\d)(\\d{1,2})\\s*(${currencyWords})(?![A-Za-z])`, 'gi'))].map((m) => Number(m[1])),
   ];
   return nums.every((n) => allowed.has(n));
 }

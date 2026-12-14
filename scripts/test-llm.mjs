@@ -246,7 +246,7 @@ const ENC_KEY = crypto.randomBytes(32).toString('hex');
 // start from this. `extra` overrides individual vars per instance.
 const serverEnv = (extra = {}) => ({
   ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET,
-  VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500',
+  VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000',
   // Prove the OpenRouter path is used, not OpenAI: no OpenAI key at all.
   OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
   LLM_BASE_URL: STUB_BASE, LLM_API_KEY: 'test-key',
@@ -728,7 +728,7 @@ try {
     // PAGE_ACCESS_TOKEN: sendToMeta refuses to fetch without a token
     // (it bails before the first attempt). The stub ignores auth, so
     // any dummy token lets the send really be attempted against it.
-    env: serverEnv({ PORT: String(PORT3), LOG_ONLY: 'false', REPLY_DEBOUNCE_MS: '500', META_GRAPH_BASE: STUB_BASE, PAGE_ACCESS_TOKEN: 'test-page-token', STORE_DATA_FILE: STORE_FILE3, DB_PATH: DB_FILE3 }),
+    env: serverEnv({ PORT: String(PORT3), LOG_ONLY: 'false', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000', META_GRAPH_BASE: STUB_BASE, PAGE_ACCESS_TOKEN: 'test-page-token', STORE_DATA_FILE: STORE_FILE3, DB_PATH: DB_FILE3 }),
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let logs3 = '';

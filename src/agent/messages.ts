@@ -1,7 +1,13 @@
 /**
- * messages.ts — EVERY sentence the agent sends to a customer, in one place.
+ * messages.ts — the FIXED sentences the agent can send, in one place.
  *
- * Want to change how the agent talks? Edit the text here — nothing else.
+ * Since the AI agent (agent.ts, AGENT_MODE=llm) handles real conversations,
+ * only a few of these are used in normal operation: greetings, thanks,
+ * hand-off, voice/attachment notices and comment replies. The rest is the
+ * BACKUP script: used only when the AI is down, over its limits, or when
+ * AGENT_MODE=rules. Keep them — they are what customers get during an outage.
+ *
+ * Want to change a fixed sentence? Edit the text here — nothing else.
  * Each message exists in Arabic (ar), French (fr) and English (en); the
  * customer gets ONE of them, in their own language (see lang.ts).
  *
@@ -127,6 +133,11 @@ export const msg = {
       en: `Order received! ✅\n${details}\nWe’ll call you to confirm before shipping.`,
     });
   },
+  confirmOrder: (l: Lang, summary: string) => pick(l, {
+    ar: `${summary}\nنؤكد الطلب؟ (نعم / لا)`,
+    fr: `${summary}\nJe confirme la commande ? (oui / non)`,
+    en: `${summary}\nShall I confirm the order? (yes / no)`,
+  }),
   orderUnderReview: (l: Lang) => pick(l, {
     ar: 'طلبك قيد المراجعة من فريقنا — سنتصل بك للتأكيد قبل الشحن.',
     fr: 'Votre commande est en cours de vérification — l’équipe vous appelle avant l’envoi.',

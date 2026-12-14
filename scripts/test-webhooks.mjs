@@ -61,7 +61,7 @@ const receipt = (kind) => ({
 const server = spawn('npx', ['tsx', 'src/index.ts'], {
   cwd: root,
   detached: true,
-  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE },
+  env: { ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET, VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000', OPENAI_API_KEY: '', IG_ID: '999', STORE_DATA_FILE: STORE_FILE, DB_PATH: DB_FILE },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
 let logs = '';

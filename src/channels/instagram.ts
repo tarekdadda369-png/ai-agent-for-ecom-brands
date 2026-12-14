@@ -144,3 +144,22 @@ export async function downloadAttachment(url: string): Promise<{ base64: string;
   }
   return null;
 }
+
+/** "Seen" + "typing…" bubble while the agent prepares a reply. Best effort:
+ *  one try, short timeout, never retried, never blocks the reply. */
+export async function sendSenderAction(recipientId: string, action: 'mark_seen' | 'typing_on' | 'typing_off'): Promise<void> {
+  if (isDryRun()) return;
+  const igId = resolveIgId();
+  const token = resolveToken();
+  if (!igId || !token) return;
+  try {
+    await fetch(`${META_GRAPH_BASE}/${META_API_VERSION}/${igId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient: { id: recipientId }, sender_action: action }),
+      signal: AbortSignal.timeout(5000),
+    });
+  } catch {
+    /* cosmetic only */
+  }
+}

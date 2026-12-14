@@ -1,5 +1,11 @@
 /**
- * dm.ts — the DM pipeline: filter → store → rules (now) → debounced reply.
+ * dm.ts — the DM pipeline: filter → store → debounce → AI agent (or rules) → reply.
+ *
+ *  AI MODE (AGENT_MODE=llm, default with a key): messages are only stored on
+ *  arrival; when the customer pauses (REPLY_DEBOUNCE_MS, 10 s) the whole
+ *  burst goes to the agent (agent.ts) in ONE call. Rules answer only bare
+ *  greetings / thanks, and take over when the AI is down (degraded mode).
+ *  RULES MODE (AGENT_MODE=rules): the original behaviour below.
  *
  *  - Every inbound is saved immediately (dedup by Meta mid, in memory + DB).
  *  - Voice notes are transcribed to text first; photos go to vision only
@@ -9,7 +15,7 @@
  *  - Fail-safe: no usable answer, a send failure or a closed 24h window
  *    puts the chat in the human queue — never an invented reply.
  */
-import { ABANDONED_IDLE_MS, REPLY_DEBOUNCE_MS } from '../config.js';
+import { ABANDONED_IDLE_MS, AGENT_MODE, REPLY_BURST_MS, REPLY_DEBOUNCE_MS, REPLY_MAX_WAIT_MS } from '../config.js';
 import {
   addMessage, ensureConversation, getConversation, getLastInbound, getMessages, kvDeleteExpired,
   messageExistsByMid, updateMessageText, type MessageRow,
@@ -20,10 +26,12 @@ import { findProduct, getProducts, listProductsText, productName } from '../core
 import { ctx } from '../core/context.js';
 import { flagHuman } from '../core/human.js';
 import { aiReply, aiVisionReply, bumpLlmStats, llmEnabled, transcribeAudio, validateLlmReply } from '../agent/llm.js';
-import { REFUND_WORDS, genericFallbackReply, humanHandoffReply, pendingQuestionFor, rememberLastProduct, ruleBasedReply } from '../agent/rules.js';
-import { savedLang } from '../agent/lang.js';
+import { REFUND_WORDS, genericFallbackReply, humanHandoffReply, pendingQuestionFor, rememberLastProduct, ruleBasedReply, simpleReply } from '../agent/rules.js';
+import { runAgent } from '../agent/agent.js';
+import { resolveLang, savedLang } from '../agent/lang.js';
+import { clipInput, floodCheck, takeLlmBudget } from '../core/limits.js';
 import { msg } from '../agent/messages.js';
-import { downloadAttachment, sendDirectMessage } from '../channels/instagram.js';
+import { downloadAttachment, sendDirectMessage, sendSenderAction } from '../channels/instagram.js';
 
 type Attachment = { type: string; payload?: { url?: string; sticker_id?: string | number } };
 type FilterResult = { ok: true; sender: string; text: string; attachments: Attachment[] } | { ok: false; reason: string };
@@ -127,7 +135,7 @@ async function sendAutoReply(convId: string, sender: string, reply: string): Pro
 // burst that rules fully answered sends its LATEST rule reply, and a
 // burst with anything rules could not answer gets ONE combined LLM call.
 const DETECT_MS = REPLY_DEBOUNCE_MS;
-const BURST_MS = 2500;
+const BURST_MS = REPLY_BURST_MS;
 type PendingBurst = {
   sender: string; convId: string;
   texts: string[];
@@ -136,19 +144,16 @@ type PendingBurst = {
   image: { base64: string; mime: string } | null;
   photoMessageId: number | null;
   burstMode: boolean;
+  /** ms timestamp of the burst's first message (caps the total wait). */
+  firstAt: number;
   timer: ReturnType<typeof setTimeout>;
 };
 const pendingBursts = new Map<string, PendingBurst>();
 
-// Per-sender LLM call cap (spam flood guard, gap review G5): max 10 LLM
-// calls per sender per rolling hour. In-memory only — a restart resets
-// the count, which fails open (a spammer gets 10 more calls) rather
-// than failing closed (a real customer locked out). Counts LLM calls
-// only, never rules answers.
-const llmCallsBySender = new Map<string, { count: number; resetAt: number }>();
-
 function armBurstTimer(burst: PendingBurst): void {
-  const delay = burst.burstMode ? BURST_MS : DETECT_MS;
+  // Sliding window, but never more than REPLY_MAX_WAIT_MS after the first message.
+  const base = burst.burstMode ? BURST_MS : DETECT_MS;
+  const delay = Math.max(0, Math.min(base, burst.firstAt + REPLY_MAX_WAIT_MS - Date.now()));
   burst.timer = setTimeout(() => {
     pendingBursts.delete(burst.sender);
     // Delete the persisted copy BEFORE flushing: a crash after this
@@ -170,7 +175,7 @@ async function persistBurst(burst: PendingBurst): Promise<void> {
     await ctx().savePendingBurst(burst.sender, {
       texts: burst.texts, ruleReply: burst.ruleReply, needsLlm: burst.needsLlm,
       image: burst.image, photoMessageId: burst.photoMessageId, burstMode: burst.burstMode,
-      updatedAt: new Date().toISOString(),
+      firstAt: new Date(burst.firstAt).toISOString(), updatedAt: new Date().toISOString(),
     });
   } catch {
     console.warn('[context] pending-burst persist failed (non-fatal).');
@@ -217,6 +222,7 @@ async function queueReply(sender: string, convId: string, msg: {
     image: adopted ? adopted.image : null,
     photoMessageId: adopted ? adopted.photoMessageId : null,
     burstMode: adopted ? adopted.burstMode : false,
+    firstAt: adopted?.firstAt ? new Date(adopted.firstAt).getTime() : Date.now(),
     timer: null as unknown as ReturnType<typeof setTimeout>,
   };
   if (msg.text !== undefined) burst.texts.push(msg.text);
@@ -249,19 +255,19 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
     return;
   }
   const combined = burst.texts.map((t) => t.trim()).filter(Boolean).join('\n');
-  // A burst with anything rules could not answer gets ONE combined LLM
-  // call — the model sees the whole context (burst + last-6 history).
+  if (AGENT_MODE === 'llm' && burst.needsLlm) {
+    await flushWithAgent(burst, combined);
+    return;
+  }
+  // RULES MODE: a burst with anything rules could not answer gets ONE
+  // combined LLM call — the model sees the whole context (burst + history).
   if (burst.needsLlm) {
-    // Spam flood guard (gap review G5): max 10 LLM calls per sender per
-    // hour. Past that, the chat goes to a human with a short handoff —
-    // never an 11th call.
-    const now = Date.now();
-    const cap = llmCallsBySender.get(burst.sender);
-    if (cap && cap.resetAt <= now) llmCallsBySender.delete(burst.sender);
-    const cur = llmCallsBySender.get(burst.sender) ?? { count: 0, resetAt: now + 60 * 60 * 1000 };
-    if (cur.count >= 10) {
-      flagHuman(burst.sender, combined, 'other', 'sender sent 10+ LLM questions in an hour — possible spam/flood');
-      console.log(`[spam] ${burst.sender}: LLM cap reached (10/hour) — flagged for a human, short handoff sent.`);
+    // Rate limit (limits.ts): per-sender hourly + store-wide daily AI caps.
+    // Over the per-sender cap → a person takes over (possible spam).
+    const budget = await takeLlmBudget(burst.sender);
+    if (budget !== 'ok') {
+      if (budget === 'sender') flagHuman(burst.sender, combined, 'other', 'sender is over the hourly AI limit — possible spam/flood');
+      console.log(`[spam] ${burst.sender}: AI ${budget} limit reached — short handoff sent.`);
       const handoff = humanHandoffReply(await savedLang(burst.sender));
       console.log(`[reply] To ${burst.sender}: ${JSON.stringify(handoff)}`);
       if ((await sendAutoReply(burst.convId, burst.sender, handoff)) === 'send-failed') {
@@ -269,8 +275,6 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
       }
       return;
     }
-    cur.count += 1;
-    llmCallsBySender.set(burst.sender, cur);
     let reply: string | null = null;
     if (burst.image) {
       const vision = await aiVisionReply(burst.sender, combined, burst.image, await savedLang(burst.sender));
@@ -335,6 +339,76 @@ async function flushBurst(burst: PendingBurst): Promise<void> {
   }
 }
 
+async function sendReply(burst: PendingBurst, reply: string): Promise<void> {
+  console.log(`[reply] To ${burst.sender}: ${JSON.stringify(reply)}`);
+  if ((await sendAutoReply(burst.convId, burst.sender, reply)) === 'send-failed') {
+    flagSendFailed(burst.sender, reply);
+  }
+}
+
+/**
+ * AI MODE (AGENT_MODE=llm): one reply for the whole burst.
+ *   1. a bare greeting / "thank you" → fixed template (zero cost)
+ *   2. rate limits → over the limit: backup rules (store-wide cap) or a person (sender cap)
+ *   3. the AI agent with tools (retries + fallback model inside)
+ *   4. AI down → DEGRADED: the backup rules answer, message by message
+ *   5. nothing usable → a person, never an invented reply
+ */
+async function flushWithAgent(burst: PendingBurst, combined: string): Promise<void> {
+  const sender = burst.sender;
+  await resolveLang(sender, combined);
+  if (burst.texts.length === 1 && !burst.image) {
+    const simple = await simpleReply(sender, burst.texts[0]);
+    if (simple) {
+      bumpLlmStats({ rules_answered: 1 });
+      console.log(`[rules] answered ${sender} (template, zero AI cost)`);
+      await sendReply(burst, simple);
+      return;
+    }
+  }
+  const budget = await takeLlmBudget(sender);
+  if (budget === 'sender') {
+    flagHuman(sender, combined, 'other', 'sender is over the hourly AI limit — possible spam/flood');
+    console.log(`[spam] ${sender}: hourly AI limit reached — handed to a person.`);
+    await sendReply(burst, humanHandoffReply(await savedLang(sender)));
+    return;
+  }
+  let outcome: Awaited<ReturnType<typeof runAgent>> = null;
+  if (budget === 'ok') {
+    void sendSenderAction(sender, 'typing_on');
+    outcome = await runAgent(sender, burst.texts, burst.image);
+  } else {
+    console.log(`[limits] Store-wide daily AI cap reached — backup rules answer ${sender}.`);
+  }
+  if (outcome?.kind === 'invalid_price') {
+    flagHuman(sender, combined, 'custom', 'AI reply mentioned a price that is not in the catalog — not sent, a person should reply.');
+    console.log(`[gap] AI reply failed the price check for ${sender} — handed to a person.`);
+    await sendReply(burst, humanHandoffReply(await savedLang(sender)));
+    return;
+  }
+  if (outcome?.kind === 'reply') {
+    if (outcome.handedOff) console.log(`[handoff] AI handed ${sender} to a person.`);
+    bumpLlmStats({ llm_answered: 1 });
+    await sendReply(burst, outcome.reply);
+    return;
+  }
+  // DEGRADED MODE — the AI is unavailable: the backup rules take each
+  // message in order (the order draft is shared, so an order continues).
+  if (budget === 'ok') console.log(`[degraded] AI unavailable for ${sender} — backup rules answer.`);
+  let ruleReply: string | null = null;
+  for (const text of burst.texts) {
+    const r = await ruleBasedReply(sender, text).catch(() => null);
+    if (r) ruleReply = r;
+  }
+  if (ruleReply) {
+    bumpLlmStats({ rules_answered: 1 });
+    await sendReply(burst, ruleReply);
+    return;
+  }
+  flagHuman(sender, combined, 'custom', 'AI unavailable and the backup rules had no answer — a person should reply.');
+  await sendReply(burst, humanHandoffReply(await savedLang(sender)));
+}
+
 /** FAIL SAFE: an unsupported attachment (e.g. a video) is a real customer
  *  message — store it and flag it for a human instead of dropping it
  *  silently. Stickers stay ignored (they need no reply). */
@@ -351,6 +425,13 @@ async function flagUnsupportedAttachment(entry: any, reason: string): Promise<vo
     return;
   }
   const kind = reason.match(/\(([^)]+)\)/)?.[1] ?? 'attachment';
+  // Instagram's own auto cards: when a customer types a phone number or a
+  // link, Instagram adds a separate "template" card (e.g. a WhatsApp button)
+  // right after the text. It is not something the customer sent — ignore it.
+  if (kind.split(',').every((k) => AUTO_CARD_KINDS.has(k.trim()))) {
+    console.log(`[filter] Instagram auto card (${kind}) from ${sender} — ignored, no reply.`);
+    return;
+  }
   const text = `[${kind}]`;
   const sentAt = msg?.timestamp ? new Date(Number(msg.timestamp)).toISOString() : new Date().toISOString();
   try {
@@ -375,6 +456,14 @@ async function flagUnsupportedAttachment(entry: any, reason: string): Promise<vo
   // product ("this one!") — not a problem for a human. Keep the order
   // going if one is in progress, otherwise ask which product it is.
   if (kind.split(',').some((k) => SHARED_POST_KINDS.has(k.trim()))) {
+    if (AGENT_MODE === 'llm') {
+      console.log(`[share] ${sender} shared a post (${kind}) — the AI answers with the chat context.`);
+      await queueReply(sender, conv.id, {
+        text: '(The customer shared a post or reel from Instagram. You cannot see it: ask which product they mean, or continue the order in progress.)',
+        ruleReply: null, needsLlm: true,
+      }).catch(() => undefined);
+      return;
+    }
     const next = await pendingQuestionFor(sender, lang).catch(() => null);
     const reply = next ?? msg.sharedPost(lang, listProductsText(lang));
     console.log(`[share] ${sender} shared a post (${kind}) — ${next ? 're-asked the pending order question' : 'asked which product'}.`);
@@ -394,7 +483,9 @@ async function flagUnsupportedAttachment(entry: any, reason: string): Promise<vo
 
 /** Attachment types Instagram uses when a customer shares a post, a reel
  *  or a product card into the chat. */
-const SHARED_POST_KINDS = new Set(['share', 'ig_reel', 'reel', 'template', 'fallback', 'ig_post', 'post']);
+const SHARED_POST_KINDS = new Set(['share', 'ig_reel', 'reel', 'fallback', 'ig_post', 'post']);
+/** Cards Instagram generates by itself (phone number → WhatsApp button, etc.). */
+const AUTO_CARD_KINDS = new Set(['template']);
 
 /** A duplicate mid means this message was already stored. Normally the
  *  reply is already queued or sent — but if the server crashed between
@@ -440,6 +531,10 @@ async function maybeRecoverLostReply(sender: string, mid: string): Promise<void>
   }
   console.log(`[gap] Duplicate ${mid} from ${sender} had no reply — re-evaluating rules once.`);
   const conv = ensureConversation(sender, sender);
+  if (AGENT_MODE === 'llm') {
+    await queueReply(sender, conv.id, { text, ruleReply: null, needsLlm: true });
+    return;
+  }
   const rule = await ruleBasedReply(sender, text);
   await queueReply(sender, conv.id, { text, ruleReply: rule, needsLlm: rule === null });
 }
@@ -534,6 +629,11 @@ export async function handleDm(entry: any): Promise<void> {
     console.log('[agent] STOPPED — message recorded, no auto-reply sent.');
     return;
   }
+  // Anti-spam: a sender flooding messages is muted for a while (stored, not answered).
+  if (await floodCheck(sender, effectiveText)) {
+    console.log(`[spam] ${sender} is muted (flood) — message recorded, no auto-reply.`);
+    return;
+  }
   const mode = getConversation(sender)?.mode ?? 'ai';
   if (mode === 'paused') {
     console.log(`[mode] Conversation ${sender} is paused — message recorded, no auto-reply.`);
@@ -560,6 +660,15 @@ export async function handleDm(entry: any): Promise<void> {
   // at flush, an all-rules burst sends its latest rule reply, and a
   // burst with anything rules could not answer gets ONE combined LLM call
   // (vision first when the burst has a photo).
+  // AI MODE: nothing is decided per message — the whole burst goes to the
+  // agent when the customer pauses (debounce), so it reads the context.
+  if (AGENT_MODE === 'llm') {
+    await queueReply(sender, conv.id, {
+      text: clipInput(effectiveText), ruleReply: null, needsLlm: true,
+      image: downloadedImage, photoMessageId: downloadedImage ? storedInbound.id : null,
+    });
+    return;
+  }
   const rule = await ruleBasedReply(sender, effectiveText);
   await queueReply(sender, conv.id, {
     text: effectiveText,
@@ -589,7 +698,7 @@ export async function recoverPendingBursts(): Promise<void> {
     const adopted: PendingBurst = {
       sender, convId: sender, texts: burst.texts, ruleReply: burst.ruleReply,
       needsLlm: burst.needsLlm, image: burst.image, photoMessageId: burst.photoMessageId,
-      burstMode: true, timer: null as unknown as ReturnType<typeof setTimeout>,
+      burstMode: true, firstAt: Date.now(), timer: null as unknown as ReturnType<typeof setTimeout>,
     };
     pendingBursts.set(sender, adopted);
     adopted.timer = setTimeout(() => {

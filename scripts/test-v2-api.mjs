@@ -103,7 +103,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
   detached: true,
   env: {
     ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET,
-    IG_APP_ID: 'test-app-id', VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', OPENAI_API_KEY: '',
+    IG_APP_ID: 'test-app-id', VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000', OPENAI_API_KEY: '',
     IG_ID: '999', PAGE_ACCESS_TOKEN: 'test-page-token', STORE_DATA_FILE: STORE_FILE,
     DB_PATH: DB_FILE, SEED_PASSWORD: PASSWORD, SESSION_SECRET: 'test-session-secret',
     TOKEN_ENC_KEY: ENC_KEY, META_GRAPH_BASE: STUB_BASE,

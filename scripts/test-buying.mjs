@@ -161,7 +161,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
   detached: true,
   env: {
     ...process.env, PORT: String(PORT), APP_SECRET: SECRET, IG_APP_SECRET: IG_SECRET,
-    VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500',
+    VERIFY_TOKEN, LOG_ONLY: 'true', REPLY_DEBOUNCE_MS: '500', AGENT_MODE: 'rules', FLOOD_MAX_PER_MIN: '1000',
     OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
     LLM_BASE_URL: STUB_BASE, LLM_API_KEY: 'test-key',
     LLM_MODEL: 'qwen/qwen3.8-omni-flash', LLM_TRANSCRIBE_MODEL: 'qwen/qwen3.8-omni-flash',
