@@ -79,6 +79,8 @@ export const SCENARIOS: Scenario[] = [
       { name: 'cancelled at the end', ok: (c) => c.orders[0]?.status === 'cancelled' },
       { name: '"تم" did not create a 2nd order', ok: (c) => c.orders.length === 1 },
       { name: 'after saving, never says "not saved"', ok: (c) => !DENIES_SAVED.test(c.replies[3] ?? '') && !DENIES_SAVED.test(c.replies[4] ?? '') },
+      { name: 'after cancelling, never says "not cancelled"', ok: (c) => !/(ما تسجّ?لش|ماتسجلش|not (been )?cancel|pas (été )?annul|تحب نلغيه)/i.test(c.replies[7] ?? '') },
+      { name: 'talks to Amine as a man (no "تحبي" / slash)', ok: (c) => !c.replies.some((r) => /(تحبي|ابعثيلي|عطيني ي|قوليلي|\/ي|تحب\/)/.test(r)) },
     ],
   },
   {
