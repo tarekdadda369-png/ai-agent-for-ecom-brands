@@ -137,7 +137,8 @@ export type ToolSpec = { type: 'function'; function: { name: string; description
 const RETRY_DELAYS_MS = [1000, 3000];
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-async function chatOnce(model: string, messages: ChatMessage[], tools?: ToolSpec[]): Promise<{ ok: true; message: { content?: string | null; tool_calls?: ToolCall[] } } | { ok: false; retryable: boolean }> {
+export type Usage = { in: number; out: number };
+async function chatOnce(model: string, messages: ChatMessage[], tools?: ToolSpec[]): Promise<{ ok: true; message: { content?: string | null; tool_calls?: ToolCall[] }; usage: Usage } | { ok: false; retryable: boolean }> {
   try {
     const body: Record<string, unknown> = { model, messages, temperature: 0.3, max_tokens: 400 };
     if (tools?.length) body.tools = tools;
@@ -162,7 +163,7 @@ async function chatOnce(model: string, messages: ChatMessage[], tools?: ToolSpec
     console.log(`[llm] model=${model} in=${usage.prompt_tokens ?? '?'} out=${usage.completion_tokens ?? '?'} ms=${Date.now() - started}`);
     const message = data.choices?.[0]?.message;
     if (!message) return { ok: false, retryable: true };
-    return { ok: true, message };
+    return { ok: true, message, usage: { in: usage.prompt_tokens ?? 0, out: usage.completion_tokens ?? 0 } };
   } catch (err) {
     console.warn(`[llm] ${model} error:`, (err as Error)?.message ?? err);
     return { ok: false, retryable: true };
@@ -170,18 +171,21 @@ async function chatOnce(model: string, messages: ChatMessage[], tools?: ToolSpec
 }
 
 /** One assistant turn (text and/or tool calls), or null when every model failed. */
-export async function chatWithTools(messages: ChatMessage[], tools?: ToolSpec[]): Promise<{ content?: string | null; tool_calls?: ToolCall[]; model: string } | null> {
+export async function chatWithTools(
+  messages: ChatMessage[], tools?: ToolSpec[], opts: { model?: string; noFallback?: boolean } = {},
+): Promise<{ content?: string | null; tool_calls?: ToolCall[]; model: string; usage: Usage } | null> {
   if (!LLM_API_KEY) return null;
+  const main = opts.model ?? LLM_MODEL;
   for (let attempt = 0; attempt <= RETRY_DELAYS_MS.length; attempt++) {
-    const r = await chatOnce(LLM_MODEL, messages, tools);
-    if (r.ok) return { ...r.message, model: LLM_MODEL };
+    const r = await chatOnce(main, messages, tools);
+    if (r.ok) return { ...r.message, model: main, usage: r.usage };
     if (!r.retryable || attempt === RETRY_DELAYS_MS.length) break;
     await sleep(RETRY_DELAYS_MS[attempt]);
   }
-  if (LLM_FALLBACK_MODEL && LLM_FALLBACK_MODEL !== LLM_MODEL) {
+  if (!opts.noFallback && LLM_FALLBACK_MODEL && LLM_FALLBACK_MODEL !== main) {
     console.warn(`[llm] main model failed — trying the fallback model ${LLM_FALLBACK_MODEL}.`);
     const r = await chatOnce(LLM_FALLBACK_MODEL, messages, tools);
-    if (r.ok) return { ...r.message, model: LLM_FALLBACK_MODEL };
+    if (r.ok) return { ...r.message, model: LLM_FALLBACK_MODEL, usage: r.usage };
   }
   return null;
 }

@@ -841,3 +841,16 @@ function activityDetail(r: Omit<ActivityRow, 'detail'>): string {
       return `${r.subject} — ${r.actor} [${r.status}]`;
   }
 }
+
+/** Delete every row of the model-comparison test customers (sender ids
+ *  starting with the given prefix, e.g. "eval-"), so a test run never
+ *  leaves fake chats, orders or hand-offs in the dashboard. */
+export function deleteSendersWithPrefix(prefix: string): void {
+  if (!/^[a-z]+-$/.test(prefix)) throw new Error('unsafe prefix');
+  const like = `${prefix}%`;
+  const db = getDb();
+  db.prepare('DELETE FROM messages WHERE conversation_id LIKE ?').run(like);
+  db.prepare('DELETE FROM conversations WHERE id LIKE ?').run(like);
+  db.prepare('DELETE FROM orders WHERE sender LIKE ?').run(like);
+  db.prepare('DELETE FROM human_queue WHERE sender LIKE ?').run(like);
+}

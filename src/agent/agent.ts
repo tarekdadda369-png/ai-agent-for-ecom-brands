@@ -438,13 +438,20 @@ export function tidyReply(text: string): string {
     .trim();
 }
 
+/** What happened during one agent run (for logs and the model comparison). */
+export type AgentTrace = { tools: string[]; usage: { in: number; out: number }; ms: number; model: string };
 export type AgentOutcome =
-  | { kind: 'reply'; reply: string; handedOff: boolean; model: string }
-  | { kind: 'invalid_price'; handedOff: boolean }
+  | { kind: 'reply'; reply: string; handedOff: boolean; model: string; trace: AgentTrace }
+  | { kind: 'invalid_price'; handedOff: boolean; reply: string; trace: AgentTrace }
   | null;
 
 /** Run the agent on one burst. Null = every model failed (use the backup rules). */
-export async function runAgent(sender: string, burstTexts: string[], image?: { base64: string; mime: string } | null): Promise<AgentOutcome> {
+export async function runAgent(
+  sender: string, burstTexts: string[], image?: { base64: string; mime: string } | null,
+  opts: { model?: string; noFallback?: boolean } = {},
+): Promise<AgentOutcome> {
+  const started = Date.now();
+  const trace: AgentTrace = { tools: [], usage: { in: 0, out: 0 }, ms: 0, model: '' };
   const burstText = burstTexts.join('\n');
   const t: ToolCtx = { sender, burstText, handedOff: false, orderPlaced: null };
   const messages: ChatMessage[] = [{ role: 'system', content: await buildAgentPrompt(sender) }, ...historyMessages(sender)];
@@ -459,12 +466,16 @@ export async function runAgent(sender: string, burstTexts: string[], image?: { b
   }
   let model = '';
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
-    const out = await chatWithTools(messages, AGENT_TOOLS);
+    const out = await chatWithTools(messages, AGENT_TOOLS, opts);
     if (!out) return null;
     model = out.model;
+    trace.model = model;
+    trace.usage.in += out.usage.in;
+    trace.usage.out += out.usage.out;
     if (out.tool_calls?.length) {
       messages.push({ role: 'assistant', content: out.content ?? null, tool_calls: out.tool_calls });
       for (const call of out.tool_calls) {
+        trace.tools.push(`${call.function?.name}(${call.function?.arguments ?? ''})`);
         const result = await runTool(t, call.function?.name ?? '', call.function?.arguments ?? '{}');
         messages.push({ role: 'tool', tool_call_id: call.id, content: JSON.stringify(result) });
       }
@@ -472,9 +483,10 @@ export async function runAgent(sender: string, burstTexts: string[], image?: { b
     }
     const reply = tidyReply(out.content ?? '');
     if (!reply) return null;
+    trace.ms = Date.now() - started;
     const known = messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
-    if (!validateLlmReply(reply, known)) return { kind: 'invalid_price', handedOff: t.handedOff };
-    return { kind: 'reply', reply, handedOff: t.handedOff, model };
+    if (!validateLlmReply(reply, known)) return { kind: 'invalid_price', handedOff: t.handedOff, reply, trace };
+    return { kind: 'reply', reply, handedOff: t.handedOff, model, trace };
   }
   console.warn(`[agent] ${sender}: no final answer after ${MAX_TOOL_ROUNDS} tool rounds.`);
   return null;

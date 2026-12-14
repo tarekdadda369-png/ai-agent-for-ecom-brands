@@ -12,6 +12,7 @@ import {
 } from '../db.js';
 import { agentStopped, isDryRun, resolveIgId, resolveToken } from '../core/account.js';
 import { exportPack } from '../core/store-pack.js';
+import { renderEvalPage, startModelComparison } from '../eval/model-compare.js';
 import { COUNTRIES, isCountryCode } from '../core/countries.js';
 import { getStoreProfile } from '../core/store-profile.js';
 import { getLlmStats } from '../agent/llm.js';
@@ -447,6 +448,20 @@ export function registerApiRoutes(app: Express): void {
 
   // The whole store setup as one file (save it as stores/<name>.json and
   // set STORE_PACK=<name> on Render so it survives restarts).
+  // Model comparison (eval): same Darija/French test chats through 3 models,
+  // side by side. Behind login (all /api is). Runs in the background.
+  app.get('/api/eval', (_req: Request, res: Response) => {
+    res.status(200).type('html').send(renderEvalPage());
+  });
+  app.post('/api/eval/run', (_req: Request, res: Response) => {
+    const r = startModelComparison();
+    if (!r.started) {
+      res.status(409).type('html').send(`<p>Not started: ${r.reason}. <a href="/api/eval">Back</a></p>`);
+      return;
+    }
+    res.redirect(303, '/api/eval');
+  });
+
   app.get('/api/store-pack', (_req: Request, res: Response) => {
     res.setHeader('Content-Disposition', 'attachment; filename="store-pack.json"');
     res.json(exportPack());
