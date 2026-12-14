@@ -103,12 +103,18 @@ export async function handleComment(value: any): Promise<void> {
     console.log(`[comment] Complaint from ${username} flagged for human, no sales reply sent.`);
     return;
   }
-  const intent = detectCommentIntent(text);
-  if (!intent) {
+  // Every real comment gets "check your DM" + the post's product in DM (the
+  // shop's choice: price only in private). Only emoji-only / tag-only
+  // comments ("@friend", "😍😍") are left alone — no words, nothing to answer.
+  const detected = detectCommentIntent(text);
+  const hasWords = /[\p{L}\p{N}]{2,}/u.test(text.replace(/@[\w.]+/g, ''));
+  if (!detected && !hasWords) {
     upsertComment({ id, postId, username, text, intent: '', status: 'ignored', buyingIntent: false });
-    console.log(`[comment] Ignored: no buying intent in "${text}"`);
+    console.log(`[comment] Ignored: emoji/tag only "${text}"`);
     return;
   }
+  const intent = detected ?? 'interest';
+  const buying = !!detected;
   // Rules answered this comment (price/size/delivery) — zero LLM cost.
   bumpLlmStats({ rules_answered: 1 });
   console.log(`[rules] answered comment ${id} (zero LLM cost)`);
@@ -123,20 +129,22 @@ export async function handleComment(value: any): Promise<void> {
   const privateText = privateCommentReply(text, product);
   // Public: never the price, only "we answered you in DM". Private: the details.
   const publicOk = await sendPublicCommentReply(id, publicCommentReply(text));
-  const privateOk = await sendPrivateCommentReply(id, privateText);
+  const priv = await sendPrivateCommentReply(id, privateText);
+  const privateOk = priv.ok;
   if (!publicOk || !privateOk) {
-    upsertComment({ id, postId, username, text, intent, status: 'failed', buyingIntent: true, replies: [] });
+    upsertComment({ id, postId, username, text, intent, status: 'failed', buyingIntent: buying, replies: [] });
     flagHuman(value?.from?.id ?? '', text, 'other', 'comment reply failed to send (Meta may be down) — needs a human', username);
     console.log(`[comment] ${username} (${intent}): reply FAILED to send — flagged for a human.`);
     return;
   }
   upsertComment({
-    id, postId, username, text, intent, status: 'ai_replied', buyingIntent: true,
+    id, postId, username, text, intent, status: 'ai_replied', buyingIntent: buying,
     replies: [
       { author: store.name, text: publicCommentReply(text), at: new Date().toISOString(), ai: true },
       { author: store.name, text: privateText, at: new Date().toISOString(), ai: true },
     ],
   });
-  await linkCommentToDm(value?.from?.id ?? '', username, text, product, privateText);
+  // The DM thread id = the id Meta gave back for the private reply (falls back to the comment's from.id).
+  if (privateOk) await linkCommentToDm(priv.recipientId ?? value?.from?.id ?? '', username, text, product, privateText);
   console.log(`[comment] ${username} (${intent}): public + ONE private reply logged.`);
 }

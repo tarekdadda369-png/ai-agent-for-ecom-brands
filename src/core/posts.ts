@@ -14,6 +14,7 @@ import { META_API_VERSION, META_GRAPH_BASE } from '../config.js';
 import { getSetting, setSetting } from '../db.js';
 import { findProduct, getProducts, type Product } from './catalog.js';
 import { resolveToken } from './account.js';
+import { chatWithTools } from '../agent/llm.js';
 
 type PostInfo = { productId: string | null; caption: string; at: string };
 
@@ -25,21 +26,41 @@ export function pinPostProduct(postId: string, productId: string): void {
   setSetting(pinKey(postId), productId);
 }
 
-async function fetchCaption(postId: string): Promise<string | null> {
+type PostMeta = { caption: string; imageUrl: string | null };
+
+async function fetchPost(postId: string): Promise<PostMeta | null> {
   const token = resolveToken();
   if (!token || !postId) return null;
   try {
     const res = await fetch(
-      `${META_GRAPH_BASE}/${META_API_VERSION}/${postId}?${new URLSearchParams({ fields: 'caption', access_token: token })}`,
+      `${META_GRAPH_BASE}/${META_API_VERSION}/${postId}?${new URLSearchParams({ fields: 'caption,media_type,media_url,thumbnail_url', access_token: token })}`,
       { signal: AbortSignal.timeout(5000) },
     );
     if (!res.ok) {
-      console.warn(`[post] Could not read post ${postId}: ${res.status}`);
+      console.warn(`[post] Could not read post ${postId}: ${res.status} ${(await res.text()).slice(0, 200)}`);
       return null;
     }
-    return ((await res.json()) as { caption?: string }).caption ?? '';
+    const d = (await res.json()) as { caption?: string; media_type?: string; media_url?: string; thumbnail_url?: string };
+    const imageUrl = d.media_type === 'VIDEO' ? d.thumbnail_url ?? null : d.media_url ?? d.thumbnail_url ?? null;
+    return { caption: d.caption ?? '', imageUrl };
   } catch (err) {
     console.warn(`[post] Could not read post ${postId}:`, (err as Error).message);
+    return null;
+  }
+}
+
+/** Keywords found nothing: ask the AI once per post (caption + photo). Tiny cost, cached. */
+async function aiMatchProduct(meta: PostMeta, products: Product[]): Promise<Product | null> {
+  if (products.length === 0) return null;
+  const list = products.map((p) => `${p.id}: ${p.name_en}${p.name_ar ? ` / ${p.name_ar}` : ''}${p.name_fr ? ` / ${p.name_fr}` : ''}`).join('\n');
+  const text = `Which ONE product of this shop is this Instagram post about? Answer with the product id only, or "none".\n\nProducts:\n${list}\n\nCaption: ${meta.caption.slice(0, 800) || '(no caption)'}`;
+  const content: unknown[] = [{ type: 'text', text }];
+  if (meta.imageUrl) content.push({ type: 'image_url', image_url: { url: meta.imageUrl } });
+  try {
+    const r = await chatWithTools([{ role: 'user', content }]);
+    const answer = (r?.content ?? '').trim().toLowerCase();
+    return products.find((p) => answer.includes(p.id.toLowerCase())) ?? null;
+  } catch {
     return null;
   }
 }
@@ -60,12 +81,18 @@ export async function getPostProduct(postId: string, commentText = ''): Promise<
   // Read the caption once per post (retry an unmatched post after 1 hour).
   const stale = !info || (!info.productId && Date.now() - new Date(info.at).getTime() > 3600_000);
   if (postId && stale) {
-    const caption = await fetchCaption(postId);
-    if (caption !== null) {
-      const match = caption ? findProduct(caption) : undefined;
+    const meta = await fetchPost(postId);
+    if (meta !== null) {
+      const caption = meta.caption;
+      let match: Product | null = (caption ? findProduct(caption) : undefined) ?? null;
+      let how = 'caption';
+      if (!match) {
+        match = await aiMatchProduct(meta, products);
+        how = 'AI (caption + photo)';
+      }
       info = { productId: match?.id ?? null, caption: caption.slice(0, 500), at: new Date().toISOString() };
       setSetting(key(postId), JSON.stringify(info));
-      console.log(`[post] Post ${postId} → ${match ? match.id : 'no product found in the caption'}`);
+      console.log(`[post] Post ${postId} → ${match ? `${match.id} (by ${how})` : `no product found (caption: ${JSON.stringify(caption.slice(0, 80))})`}`);
     }
   }
   const product = pinned

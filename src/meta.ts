@@ -42,8 +42,9 @@ export async function fetchLiveThreadMessages(opts: {
 }): Promise<LiveMessage[]> {
   const { base, version, token, igId, senderId } = opts;
   const headers = { Authorization: `Bearer ${token}` };
-  // 1. Find the thread for this sender: GET /me/conversations.
-  const listUrl = `${base}/${version}/me/conversations?fields=id,participants&limit=50`;
+  // 1. Find the thread for this sender (Meta docs: /me/conversations?user_id=<IGSID>
+  //    returns just that thread; older threads past the first page are found too).
+  const listUrl = `${base}/${version}/me/conversations?${new URLSearchParams({ platform: 'instagram', user_id: senderId, fields: 'id,participants' })}`;
   const t1 = withTimeout(FETCH_TIMEOUT_MS);
   let listRes: Response;
   try {
@@ -62,7 +63,7 @@ export async function fetchLiveThreadMessages(opts: {
       : Array.isArray((parts as any)?.data)
         ? (parts as any).data.map((p: any) => p?.id).filter(Boolean)
         : [];
-    return ids.includes(senderId);
+    return ids.length === 0 || ids.includes(senderId); // user_id filter: Meta already picked the thread
   });
   if (!thread) return [];
   // 2. Read that thread's messages.

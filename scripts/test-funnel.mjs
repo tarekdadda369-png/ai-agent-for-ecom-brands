@@ -124,7 +124,11 @@ try {
   r = await postWebhook(comment('c-test-2', 'fan1', 'nice 😍'));
   await sleep(500);
   s = await getStats();
-  check('4. non-buying comment ignored (still 13)', s.stats.commentsHandled === 13);
+  check('4. praise comment not counted as buying (still 13)', s.stats.commentsHandled === 13);
+  check('4b. praise comment still invited to DM', logs.includes('Would post public reply to comment c-test-2'));
+  r = await postWebhook(comment('c-test-3', 'fan2', '😍😍 @friend'));
+  await sleep(500);
+  check('4c. emoji/tag-only comment ignored', !logs.includes('Would post public reply to comment c-test-3'));
 
   // 5. DM price question -> 620 SAR answer.
   r = await postWebhook(msg('mid-f1', 'cust-f1', 'بكام العباية الكلاسيك؟'));

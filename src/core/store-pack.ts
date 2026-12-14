@@ -91,6 +91,11 @@ export function loadStorePackOnBoot(name = process.env.STORE_PACK?.trim() ?? '')
     console.warn(`[pack] STORE_PACK="${name}" but stores/${name}.json was not found — keeping the current store.`);
     return;
   }
+  // Self-heal: an older connect wiped the pack's store info — load it again.
+  if (getSetting(APPLIED_KEY, '') === name && !getStoreInfo()?.name) {
+    console.warn(`[pack] Store info of "${name}" is missing — loading the pack again.`);
+    setSetting(APPLIED_KEY, '');
+  }
   if (getSetting(APPLIED_KEY, '') === name) {
     console.log(`[pack] Store pack "${name}" already loaded in this database — keeping the panel's edits.`);
     return;

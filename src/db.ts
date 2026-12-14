@@ -370,7 +370,9 @@ export function clearDemoSeed(): Record<string, number> {
     orders: del(`DELETE FROM orders WHERE id LIKE 'ord-seed-%'`),
     humanQueue: del(`DELETE FROM human_queue WHERE id LIKE 'hq-seed-%'`),
     products: del(`DELETE FROM products WHERE id IN ('abaya-classic-black','abaya-embroidery','abaya-open-front','caftan-classique-noir','caftan-brode','caftan-moderne')`),
-    storeInfo: del(`DELETE FROM store_info WHERE id = 'default'`),
+    // The demo store-info text only — never a loaded store pack's info (its
+    // delivery fees, payment and policies are real for the demo/client shop).
+    storeInfo: getSetting('store_pack_applied', '') ? 0 : del(`DELETE FROM store_info WHERE id = 'default'`),
   };
 }
 

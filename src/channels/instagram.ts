@@ -98,9 +98,9 @@ export async function sendDirectMessage(recipientId: string, text: string): Prom
   return true;
 }
 
-async function postComment(kind: 'replies' | 'private_replies', commentId: string, text: string): Promise<boolean> {
+async function postComment(kind: 'replies', commentId: string, text: string): Promise<boolean> {
   if (isDryRun()) {
-    console.log(`[DRY RUN] Would ${kind === 'replies' ? 'post public reply' : 'send private reply'} to comment ${commentId}: ${JSON.stringify(text)}`);
+    console.log(`[DRY RUN] Would post public reply to comment ${commentId}: ${JSON.stringify(text)}`);
     return true;
   }
   const token = resolveToken();
@@ -121,7 +121,46 @@ async function postComment(kind: 'replies' | 'private_replies', commentId: strin
 }
 
 export const sendPublicCommentReply = (commentId: string, text: string) => postComment('replies', commentId, text);
-export const sendPrivateCommentReply = (commentId: string, text: string) => postComment('private_replies', commentId, text);
+
+/**
+ * Private reply = ONE DM to the commenter (Meta allows only one until they
+ * answer). Instagram Login API: POST /{ig-id}/messages with
+ * recipient.comment_id (the old /{comment}/private_replies is Facebook-Login
+ * only and fails with "Unsupported post request"). Meta answers with the
+ * commenter's DM id (recipient_id): that is the id their DMs will come from.
+ */
+export async function sendPrivateCommentReply(commentId: string, text: string): Promise<{ ok: boolean; recipientId: string | null }> {
+  // One message only: keep it under the 1,000-byte limit.
+  let body = text;
+  while (Buffer.byteLength(body, 'utf8') > 1000) body = body.slice(0, -1);
+  if (isDryRun()) {
+    console.log(`[DRY RUN] Would send private reply to comment ${commentId}: ${JSON.stringify(body)}`);
+    return { ok: true, recipientId: null };
+  }
+  const igId = resolveIgId();
+  const token = resolveToken();
+  if (!igId || !token) return { ok: false, recipientId: null };
+  try {
+    const res = await fetch(`${META_GRAPH_BASE}/${META_API_VERSION}/${igId}/messages`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ recipient: { comment_id: commentId }, message: { text: body } }),
+      signal: AbortSignal.timeout(15000),
+    });
+    const raw = await res.text();
+    if (!res.ok) {
+      console.error('[comment] private reply failed:', res.status, raw.slice(0, 300));
+      return { ok: false, recipientId: null };
+    }
+    let recipientId: string | null = null;
+    try { recipientId = JSON.parse(raw)?.recipient_id ?? null; } catch { /* keep null */ }
+    console.log(`[comment] private reply sent to comment ${commentId}`);
+    return { ok: true, recipientId };
+  } catch (err) {
+    console.error('[comment] private reply failed (network):', (err as Error)?.message ?? err);
+    return { ok: false, recipientId: null };
+  }
+}
 
 /** Download a Meta attachment (photo / voice). Bearer token first, then plain. Never logs the URL. */
 export async function downloadAttachment(url: string): Promise<{ base64: string; mime: string } | null> {
