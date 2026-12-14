@@ -13,13 +13,39 @@ export DB_PATH="$DB"
 mkdir -p "$(dirname "$DB")"
 LS="$(pwd)/bin/litestream"
 
-if [ -n "$LITESTREAM_REPLICA_URL" ]; then
+# Backblaze B2 / any S3-compatible storage, set as separate values
+# (bucket + endpoint) — clearer than one long URL. Region = the endpoint's
+# middle part (s3.eu-central-003.backblazeb2.com -> eu-central-003).
+if [ -z "$LITESTREAM_REPLICA_URL" ] && [ -n "$LITESTREAM_BUCKET" ] && [ -n "$LITESTREAM_ENDPOINT" ]; then
+  EP="${LITESTREAM_ENDPOINT#https://}"; EP="${EP#http://}"; EP="${EP%/}"
+  REGION="${LITESTREAM_REGION:-$(echo "$EP" | sed -n 's/^s3\.\([^.]*\)\..*/\1/p')}"
+  B2_REPLICA="yes"
+fi
+
+if [ -n "$LITESTREAM_REPLICA_URL" ] || [ -n "$B2_REPLICA" ]; then
   if [ ! -x "$LS" ]; then
     echo "[start] WARNING: LITESTREAM_REPLICA_URL is set but bin/litestream is missing — running WITHOUT backup."
     exec node dist/index.js
   fi
   CFG="${TMPDIR:-/tmp}/litestream.yml"
-  cat > "$CFG" <<YML
+  if [ -n "$B2_REPLICA" ]; then
+    cat > "$CFG" <<YML
+dbs:
+  - path: $DB
+    replicas:
+      - type: s3
+        bucket: $LITESTREAM_BUCKET
+        path: sales.db
+        endpoint: https://$EP
+        region: ${REGION:-us-east-1}
+        force-path-style: true
+        sync-interval: ${LITESTREAM_SYNC_INTERVAL:-10s}
+        snapshot-interval: 24h
+        retention: 168h
+YML
+    echo "[start] backup target: bucket $LITESTREAM_BUCKET at $EP (region ${REGION:-us-east-1})"
+  else
+    cat > "$CFG" <<YML
 dbs:
   - path: $DB
     replicas:
@@ -28,6 +54,7 @@ dbs:
         snapshot-interval: 24h
         retention: 168h
 YML
+  fi
   echo "[start] restoring database from backup (if the local file is missing)…"
   "$LS" restore -config "$CFG" -if-db-not-exists -if-replica-exists "$DB"
   echo "[start] backup ON — replicating $DB"
