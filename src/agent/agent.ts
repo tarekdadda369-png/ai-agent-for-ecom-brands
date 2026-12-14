@@ -62,10 +62,14 @@ export const AGENT_TOOLS: ToolSpec[] = [
     type: 'function',
     function: {
       name: 'place_order',
-      description: 'Save the order for real. Call ONLY after the customer clearly confirmed the summary (yes / oui / نعم / ih / wah).',
+      description: 'Save the order for real. Call ONLY when you already sent the summary in an earlier message AND the customer\'s latest message clearly says yes to it (yes / oui / نعم / ih / wah). A question ("تم ؟", "c\'est bon ?") is not a yes.',
       parameters: {
         type: 'object',
-        properties: { confirm_duplicate: { type: 'boolean', description: 'true only if the customer confirmed they want a second order of the same product.' } },
+        properties: {
+          customer_words: { type: 'string', description: 'The exact words of the customer\'s yes, copied from their latest message.' },
+          confirm_duplicate: { type: 'boolean', description: 'true only if the customer confirmed they want a second order of the same product.' },
+        },
+        required: ['customer_words'],
         additionalProperties: false,
       },
     },
@@ -74,8 +78,13 @@ export const AGENT_TOOLS: ToolSpec[] = [
     type: 'function',
     function: {
       name: 'cancel_order',
-      description: 'Cancel the order in progress, or the latest saved order if it is not shipped yet.',
-      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      description: 'Cancel the order in progress, or the latest saved order if it is not shipped yet. Call ONLY when the customer\'s latest message clearly asks to cancel (or says yes after you asked "do you want to cancel?"). A question like "can I cancel?" is not a request: ask first.',
+      parameters: {
+        type: 'object',
+        properties: { customer_words: { type: 'string', description: 'The exact words of the customer\'s cancel request, copied from their latest message.' } },
+        required: ['customer_words'],
+        additionalProperties: false,
+      },
     },
   },
   {
@@ -114,7 +123,7 @@ TAKING AN ORDER
 - Needed: product, size (if the product has sizes), full name, phone, city (wilaya, plus commune/address if they give it).
 - Ask for ALL missing details in ONE message.
 - Each time the customer gives any detail, call save_order_info right away, even partial: it saves progress.
-- When nothing is missing, send a short summary with the price and ask them to confirm. Call place_order only after a clear yes.
+- When nothing is missing, send a short summary with the price and ask them to confirm. Call place_order only after a clear yes in their NEXT message (the code refuses otherwise). If they change a detail, show the new summary and ask again.
 - If a tool returns an error (invalid phone, size not available), say it simply and ask again.
 - Payment is cash on delivery unless the store facts say otherwise.
 
@@ -269,8 +278,28 @@ function checkSize(p: Product | undefined, raw: string): { size?: string; error?
   return { size };
 }
 
+// ---------------------------------------------------------------------------
+// Consent checks (code, not prompt): an order is saved or cancelled only on
+// the customer's own clear words. The model must quote them; the code checks
+// the quote is really in the customer's latest message and is not a question.
+// ---------------------------------------------------------------------------
+const norm = (s: string) => s.toLowerCase().replace(/[\u064B-\u0652\u0640]/g, '').replace(/[^\p{L}\p{N}?؟]+/gu, ' ').trim();
+const QUESTION_RE = /[?؟]/;
+const NOT_YES_RE = /(^|\s)(non|no|nn|mazal|mazel|machi|pas encore|لا|لالا|ماشي|مازال|مزال|ماعليش)(\s|$)/i;
+
+function quoteError(t: ToolCtx, words: unknown): string | null {
+  const q = norm(String(words ?? ''));
+  if (!q) return 'customer_words is required: copy the customer\'s exact words';
+  if (!norm(t.burstText).includes(q)) return 'customer_words must be copied exactly from the customer\'s latest message; if they did not clearly say it, ask them';
+  return null;
+}
+
+/** Fingerprint of the order details, to notice any change after the summary. */
+const detailsKey = (d: OrderDraft) => [d.productId, d.size, d.name, d.phone, d.city].join('|');
+
 async function saveOrderInfo(t: ToolCtx, a: Record<string, string>): Promise<object> {
   const draft = await loadDraft(t.sender);
+  const before = detailsKey(draft);
   const errors: string[] = [];
   const products = getProducts();
   if (a.product_id) {
@@ -311,16 +340,23 @@ async function saveOrderInfo(t: ToolCtx, a: Record<string, string>): Promise<obj
   }
   if (a.city) draft.city = tidyCity(a.city);
   syncStage(draft);
+  if (detailsKey(draft) !== before) draft.confirmAskedAt = null;
   await saveDraft(t.sender, draft);
   const missing = missingFields(draft);
   const summary = product ? [product.name_en, draft.size, `${product.price} ${product.currency}`, draft.name, draft.phone, draft.city].filter(Boolean).join(' · ') : '';
   return { ok: errors.length === 0, errors, missing, ready_to_confirm: missing.length === 0, summary };
 }
 
-async function placeOrder(t: ToolCtx, a: { confirm_duplicate?: boolean }): Promise<object> {
+async function placeOrder(t: ToolCtx, a: { confirm_duplicate?: boolean; customer_words?: string }): Promise<object> {
   const draft = await loadDraft(t.sender);
   const missing = missingFields(draft);
   if (draft.stage === 'idle' || missing.length) return { ok: false, error: 'order is not complete', missing };
+  if (!draft.confirmAskedAt) return { ok: false, error: 'not confirmed yet: send the summary with the price and ask the customer to confirm, then wait for their answer' };
+  const qErr = quoteError(t, a.customer_words);
+  if (qErr) return { ok: false, error: qErr };
+  if (QUESTION_RE.test(t.burstText) || NOT_YES_RE.test(norm(t.burstText))) {
+    return { ok: false, error: 'the customer\'s message is a question or not a clear yes: answer it, then ask again if they confirm' };
+  }
   const dup = findDuplicateOrder(t.sender, draft.productId);
   if (dup && !a.confirm_duplicate) {
     return { ok: false, error: 'duplicate', detail: `this customer already ordered this product ${ageText(dup.created_at)} (order ${dup.id}, status ${dup.status}). Ask if they really want a second one.` };
@@ -342,7 +378,10 @@ async function placeOrder(t: ToolCtx, a: { confirm_duplicate?: boolean }): Promi
   };
 }
 
-async function cancelOrder(t: ToolCtx): Promise<object> {
+async function cancelOrder(t: ToolCtx, a: { customer_words?: string }): Promise<object> {
+  const qErr = quoteError(t, a.customer_words);
+  if (qErr) return { ok: false, error: qErr };
+  if (QUESTION_RE.test(String(a.customer_words))) return { ok: false, error: 'that is a question, not a cancel request: ask "do you want me to cancel the order?" and wait' };
   const draft = await loadDraft(t.sender);
   if (draft.stage !== 'idle') {
     await ctx().deleteOrderDraft(t.sender);
@@ -410,7 +449,7 @@ async function runTool(t: ToolCtx, name: string, rawArgs: string): Promise<objec
   switch (name) {
     case 'save_order_info': return saveOrderInfo(t, args);
     case 'place_order': return placeOrder(t, args);
-    case 'cancel_order': return cancelOrder(t);
+    case 'cancel_order': return cancelOrder(t, args);
     case 'update_order': return updateOrder(t, args);
     case 'handoff_to_human':
       flagHuman(t.sender, t.burstText, 'custom', `AI handed off: ${String(args.reason ?? '').slice(0, 200)}`);
@@ -436,6 +475,19 @@ export function tidyReply(text: string): string {
     .replace(/[ \t]{2,}/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
+}
+
+/** All details known and the AI just answered: that answer carried the
+ *  summary, so from the NEXT customer turn a clear yes can place the order. */
+async function markConfirmAsked(sender: string, t: ToolCtx, reply: string): Promise<void> {
+  if (t.orderPlaced) return;
+  const draft = await ctx().getOrderDraft(sender);
+  if (!draft || draft.stage !== 'awaiting_confirm' || draft.confirmAskedAt) return;
+  // The reply must really be the summary: it shows the price.
+  const price = getProducts().find((p) => p.id === draft.productId)?.price;
+  if (price == null || !reply.replace(/[\s,.]/g, '').includes(String(price))) return;
+  draft.confirmAskedAt = new Date().toISOString();
+  await saveDraft(sender, draft);
 }
 
 /** What happened during one agent run (for logs and the model comparison). */
@@ -484,6 +536,7 @@ export async function runAgent(
     const reply = tidyReply(out.content ?? '');
     if (!reply) return null;
     trace.ms = Date.now() - started;
+    await markConfirmAsked(sender, t, reply);
     const known = messages.map((m) => (typeof m.content === 'string' ? m.content : '')).join('\n');
     if (!validateLlmReply(reply, known)) return { kind: 'invalid_price', handedOff: t.handedOff, reply, trace };
     return { kind: 'reply', reply, handedOff: t.handedOff, model, trace };

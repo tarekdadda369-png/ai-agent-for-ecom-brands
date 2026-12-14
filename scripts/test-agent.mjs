@@ -68,8 +68,10 @@ function decide(body) {
   if (/bghit/.test(lastLine)) return toolCall('save_order_info', { product_id: 'abaya-noire-classique', size: 'm' });
   if (/0564784502/.test(lastLine)) return toolCall('save_order_info', { name: 'Tarek Dadda', phone: '0564784502', city: 'oran' });
   if (/\b0123\b/.test(lastLine)) return toolCall('save_order_info', { phone: '0123' });
-  if (/^oui$/i.test(lastLine.trim())) return toolCall('place_order', {});
-  if (/annuler/.test(lastLine)) return toolCall('cancel_order', {});
+  if (/^oui$/i.test(lastLine.trim())) return toolCall('place_order', { customer_words: lastLine.trim() });
+  if (/^FAKEYES/.test(lastLine)) return toolCall('place_order', { customer_words: 'oui' });
+  if (/c'est bon \?/.test(lastLine)) return toolCall('place_order', { customer_words: "c'est bon" });
+  if (/annuler/.test(lastLine)) return toolCall('cancel_order', { customer_words: lastLine.trim() });
   if (/remboursement/.test(lastLine)) return toolCall('handoff_to_human', { reason: 'refund request' });
   if (/EMOJI/.test(u)) return text('Bonjour 😊😊🎉 voici **le prix** : 6500 DZD');
   if (/FAKEPRICE/.test(u)) return text('Pour vous, 999 DZD seulement.');
@@ -103,7 +105,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
     DB_PATH: DB_FILE, STORE_DATA_FILE: STORE_FILE, SEED_DEMO: 'false', STORE_PACK: 'demo-dz',
     AGENT_MODE: 'llm', LLM_API_KEY: 'test-key', OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
     LLM_BASE_URL: `http://localhost:${STUB_PORT}`, LLM_MODEL: 'main-model', LLM_FALLBACK_MODEL: 'backup-model', LLM_REASONING: '',
-    REPLY_DEBOUNCE_MS: '500', FLOOD_MAX_PER_MIN: '8', LLM_PER_SENDER_HOURLY: '6',
+    REPLY_DEBOUNCE_MS: '500', FLOOD_MAX_PER_MIN: '10', LLM_PER_SENDER_HOURLY: '8',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -169,6 +171,10 @@ try {
   r = await dm(S, 'Tarek Dadda 0564784502 oran');
   check('6. all details → summary + confirm question (city tidied, size upper-case)', /Classic Black Abaya · M · 6500 DZD · Tarek Dadda/.test(r) && /Oran/.test(r) && /Je confirme/.test(r), r);
   check('6c. nothing ordered before the customer says yes', orders(S).length === 0);
+  r = await dm(S, "c'est bon ?");
+  check('6d. "c\'est bon ?" (a question) → place_order refused by code, no order', orders(S).length === 0 && /question or not a clear yes/.test(r), r);
+  r = await dm(S, 'FAKEYES je réfléchis');
+  check('6e. model quotes a "oui" the customer never wrote → refused, no order', orders(S).length === 0 && /copied exactly/.test(r), r);
   c0 = calls.length;
   r = await dm(S, 'oui');
   const sys2 = calls[c0].system;
@@ -220,12 +226,12 @@ try {
   check('16. shared post → the AI answers with context (not a human hand-off)', calls.length === c0 + 1 && /shared an Instagram post/.test(lastUserText(calls[calls.length - 1].messages)) && human('ag-share').length === 0);
 
   // --- Rate limits & anti-spam -----------------------------------------------------
-  for (let i = 0; i < 10; i++) await post('ag-flood', { text: `spam ${i}` });
+  for (let i = 0; i < 12; i++) await post('ag-flood', { text: `spam ${i}` });
   await sleep(3500);
-  check('17. flood (10 msgs in a minute, limit 8) → muted + one human flag', human('ag-flood').filter((h) => /Flood/.test(h.reason)).length === 1 && /ag-flood is muted/.test(logs));
+  check('17. flood (12 msgs in a minute, limit 10) → muted + one human flag', human('ag-flood').filter((h) => /Flood/.test(h.reason)).length === 1 && /ag-flood is muted/.test(logs));
   let capReply = '';
-  for (let i = 0; i < 7; i++) capReply = await dm('ag-cap', `question ${i}`, 900);
-  check('18. per-sender AI limit (6/hour) → 7th message goes to a person', human('ag-cap').some((h) => /hourly AI limit/.test(h.reason)) && /personne|person|شخص/.test(capReply), capReply);
+  for (let i = 0; i < 9; i++) capReply = await dm('ag-cap', `question ${i}`, 900);
+  check('18. per-sender AI limit (8/hour) → 9th message goes to a person', human('ag-cap').some((h) => /hourly AI limit/.test(h.reason)) && /personne|person|شخص/.test(capReply), capReply);
 } catch (err) {
   console.error(err);
   failed = true;

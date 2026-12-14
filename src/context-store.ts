@@ -38,6 +38,10 @@ export interface OrderDraft {
   remindedAt?: string | null;
   phoneAttempts?: number;
   nameAttempts?: number;
+  /** When the AI showed the full summary and asked "confirm?". place_order
+   *  only works in a LATER customer turn, and any change to the details
+   *  clears it (the customer must see the new summary). */
+  confirmAskedAt?: string | null;
   updatedAt: string;
 }
 
