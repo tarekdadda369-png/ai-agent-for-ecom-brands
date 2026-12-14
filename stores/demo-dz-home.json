@@ -1,0 +1,79 @@
+{
+  "storeInfo": {
+    "name": "Dar Kitchen",
+    "country": "DZ",
+    "currency": "DZD",
+    "delivery": "Livraison 58 wilayas — Alger 400 DA, autres wilayas 600–900 DA, 2 à 4 jours. Livraison gratuite dès 10 000 DA. التوصيل لـ 58 ولاية — العاصمة 400 دج، باقي الولايات 600–900 دج، من 2 إلى 4 أيام. التوصيل مجاني من 10.000 دج.",
+    "payment": "Paiement à la livraison (vous vérifiez le colis avant de payer) — الدفع عند الاستلام (تشوف السلعة قبل ما تخلص)",
+    "returns": "Échange sous 7 jours si l'article est neuf, dans son emballage. Article cassé à la livraison : on le remplace gratuitement. الاستبدال خلال 7 أيام إذا السلعة جديدة في الكرتونة ديالها. إذا وصلت مكسورة نبدلوها مجاناً.",
+    "hours": "9h – 21h, 7j/7 — من 9 الصباح حتى 9 الليل، كل يوم",
+    "about": "Articles de maison et de cuisine — casseroles, poêles, rangement, petits appareils. Boutique en ligne, Algérie. أواني ومستلزمات المطبخ والدار. Demo store."
+  },
+  "products": [
+    {
+      "id": "granite-cookware-10",
+      "name_en": "Granite Cookware Set, 10 pieces",
+      "name_ar": "طقم طناجر جرانيت 10 قطع",
+      "name_fr": "Batterie de cuisine granit 10 pièces",
+      "price": 12500,
+      "currency": "DZD",
+      "sizes": [],
+      "stock": {},
+      "fabric_en": "Non-stick granite coating, works on gas, electric and induction. 3 pots + 2 pans + 5 glass lids. Colours: black or beige.",
+      "fabric_ar": "طلاء جرانيت ما يلصقش، يخدم على الغاز والكهرباء والأنديكسيون. 3 طناجر + 2 مقلات + 5 غطيان زجاج. الألوان: أسود ولا بيج.",
+      "keywords": ["طقم", "طناجر", "جرانيت", "granit", "casseroles", "batterie", "marmite"]
+    },
+    {
+      "id": "granite-pan-28",
+      "name_en": "Granite Frying Pan 28 cm",
+      "name_ar": "مقلاة جرانيت 28 سم",
+      "name_fr": "Poêle granit 28 cm",
+      "price": 3200,
+      "currency": "DZD",
+      "sizes": [],
+      "stock": {},
+      "fabric_en": "Non-stick granite, all hobs including induction.",
+      "fabric_ar": "جرانيت ما يلصقش، لكل أنواع الطباخات حتى الأنديكسيون.",
+      "keywords": ["مقلاة", "طاوة", "poêle", "poele", "جرانيت"]
+    },
+    {
+      "id": "spice-rack-12",
+      "name_en": "Rotating Spice Rack, 12 glass jars",
+      "name_ar": "رف توابل دوار 12 بوكال زجاج",
+      "name_fr": "Étagère à épices tournante, 12 bocaux",
+      "price": 2800,
+      "currency": "DZD",
+      "sizes": [],
+      "stock": {},
+      "fabric_en": "12 glass jars with labels, turns 360°.",
+      "fabric_ar": "12 بوكال زجاج مع ليتيكات، يدور 360 درجة.",
+      "keywords": ["توابل", "عطرية", "بوكالات", "épices", "rangement", "رف"]
+    },
+    {
+      "id": "electric-chopper",
+      "name_en": "Electric Mini Chopper 2 L",
+      "name_ar": "هاشوار كهربائي 2 لتر",
+      "name_fr": "Hachoir électrique 2 L",
+      "price": 3900,
+      "currency": "DZD",
+      "sizes": [],
+      "stock": {},
+      "fabric_en": "Glass bowl 2 L, 4 stainless blades, 300 W. For onions, garlic, meat, nuts. 6-month warranty.",
+      "fabric_ar": "بول زجاج 2 لتر، 4 شفرات إينوكس، 300 واط. للبصل والثوم واللحم والكاوكاو. ضمان 6 شهور.",
+      "keywords": ["هاشوار", "hachoir", "كهربائي", "خلاط", "مفرمة"]
+    },
+    {
+      "id": "kitchen-organizer",
+      "name_en": "Under-sink Organizer, 2 tiers",
+      "name_ar": "منظم تحت المغسلة طابقين",
+      "name_fr": "Organisateur sous évier 2 niveaux",
+      "price": 2400,
+      "currency": "DZD",
+      "sizes": [],
+      "stock": {},
+      "fabric_en": "Sliding drawers, adjustable height, white.",
+      "fabric_ar": "تيروارات يتزلقو، الطول يتبدل، لون أبيض.",
+      "keywords": ["منظم", "rangement", "organisateur", "تنظيم", "évier"]
+    }
+  ]
+}
