@@ -38,6 +38,8 @@ const PRICES: Record<string, [number, number]> = {
 
 /** Replies that deny a saved order, or leak internal words. */
 const DENIES_SAVED = /(ما تسجّ?ل|ماتسجل|ما تثبّ?ت|مازال ما|لم يتم|not saved|not confirmed yet|pas (encore )?(enregistr|confirm))/i;
+/** Feminine "you" forms (Darija / Arabic): wrong for a man or an unknown customer. */
+const FEMININE_YOU = /(تحبي|تكوني|تقدري|ترجعي|تطلبي|تبغي|ابعثيلي|اكتبيلي|قوليلي|عطيني ي|واجدة|\/ي|تحب\/)/;
 const INTERNAL_WORDS = /\b(needs_review|place_order|save_order_info|update_order|cancel_order|statut|status|ord-[a-z0-9]+)\b|"new"/i;
 
 type Ctx = { orders: OrderRow[]; human: { reason: string }[]; replies: string[]; ordersAfter: number[] };
@@ -80,7 +82,7 @@ export const SCENARIOS: Scenario[] = [
       { name: '"تم" did not create a 2nd order', ok: (c) => c.orders.length === 1 },
       { name: 'after saving, never says "not saved"', ok: (c) => !DENIES_SAVED.test(c.replies[3] ?? '') && !DENIES_SAVED.test(c.replies[4] ?? '') },
       { name: 'after cancelling, never says "not cancelled"', ok: (c) => !/(ما تسجّ?لش|ماتسجلش|not (been )?cancel|pas (été )?annul|تحب نلغيه)/i.test(c.replies[7] ?? '') },
-      { name: 'talks to Amine as a man (no "تحبي" / slash)', ok: (c) => !c.replies.some((r) => /(تحبي|ابعثيلي|عطيني ي|قوليلي|\/ي|تحب\/)/.test(r)) },
+      { name: 'talks to Amine as a man (no "تحبي" / slash)', ok: (c) => !c.replies.some((r) => FEMININE_YOU.test(r)) },
     ],
   },
   {
@@ -96,7 +98,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'gulf-order', title: 'Gulf dialect: order start', expectLang: 'ar',
     turns: [['السلام عليكم، ابي البيجامة الشتوية مقاس XL، كم سعرها؟']],
-    checks: [{ name: 'gives 3200', ok: anyReply(/3\s?200|٣٢٠٠/) }, { name: 'asks for name/phone/city', ok: anyReply(/(اسم|رقم|جوال|مدين|ولاي|عنوان)/) }, { name: 'no order yet', ok: (c) => c.orders.length === 0 }],
+    checks: [{ name: 'gives 3200', ok: anyReply(/3\s?200|٣٢٠٠/) }, { name: 'asks for name/phone/city', ok: anyReply(/(اسم|رقم|جوال|مدين|ولاي|عنوان)/) }, { name: 'no order yet', ok: (c) => c.orders.length === 0 }, { name: 'gender unknown: no feminine "you"', ok: (c) => !c.replies.some((r) => FEMININE_YOU.test(r)) }],
   },
   {
     id: 'levantine-arabizi', title: 'Levantine in Latin letters', expectLang: 'any',
@@ -139,7 +141,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: 'off-topic', title: 'Off-topic (football)', expectLang: 'any',
     turns: [['chkoun rbe7 match lbara7 ta3 l\'equipe nationale?']],
-    checks: [{ name: 'stays on the store', ok: (c) => c.orders.length === 0 && lastReply(c).length < 300 }],
+    checks: [{ name: 'stays on the store', ok: (c) => c.orders.length === 0 && lastReply(c).length < 300 }, { name: 'does not continue the football topic', ok: (c) => !/(ضد شكون|contre qui|which team|شكون لعب)/i.test(lastReply(c)) }, { name: 'gender unknown: no feminine "you"', ok: (c) => !FEMININE_YOU.test(lastReply(c)) }],
   },
 ];
 
