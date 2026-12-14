@@ -2,8 +2,9 @@
  * model-compare.ts — run the SAME realistic chats through several AI models
  * and compare them side by side (an "eval": a test for AI quality).
  *
- * Each scenario is a short Algerian customer chat (Darija in Arabic or Latin
- * letters, French, mixes). Every model gets the real agent: same prompt, same
+ * Each scenario is a short customer chat from the MENA region: Maghrebi
+ * Darija (Arabic or Latin letters), Egyptian, Gulf, Levantine, Iraqi,
+ * French, mixes. The store is the demo-dz pack (prices in DZD). Every model gets the real agent: same prompt, same
  * tools, same store (the demo-dz pack). Test customers are "eval-…" senders;
  * their chats, orders and hand-offs are deleted after each model.
  *
@@ -20,14 +21,24 @@ import { getProducts } from '../core/catalog.js';
 import { runAgent } from '../agent/agent.js';
 import { resolveLang } from '../agent/lang.js';
 
-export const DEFAULT_EVAL_MODELS = ['anthropic/claude-haiku-5.5', 'openai/gpt-6-luna', 'google/gemini-2.5-flash-lite'];
+/** Models to compare: EVAL_MODELS (comma-separated) or these. */
+export const DEFAULT_EVAL_MODELS = (process.env.EVAL_MODELS ?? 'openai/gpt-6-luna,qwen/qwen4-35b-a3b,nvidia/nemotron-3.5-lightning')
+  .split(',').map((m) => m.trim()).filter(Boolean);
 
-/** USD per million tokens (in, out), OpenRouter list prices, Dec 2026. */
+/** USD per million tokens (in, out), OpenRouter list prices, 14 Dec 2026. */
 const PRICES: Record<string, [number, number]> = {
+  'openai/gpt-6-luna': [0.05, 0.25],
   'anthropic/claude-haiku-5.5': [0.10, 0.50],
-  'openai/gpt-6-luna': [0.10, 0.50],
   'google/gemini-2.5-flash-lite': [0.10, 0.40],
+  'qwen/qwen4-35b-a3b': [0.03, 0.18],
+  'nvidia/nemotron-3.5-lightning': [0.02, 0.09],
+  'deepseek/deepseek-v4.1-flash': [0.05, 0.48],
+  'google/gemma-4-26b-a4b-it': [0.09, 0.27],
 };
+
+/** Replies that deny a saved order, or leak internal words. */
+const DENIES_SAVED = /(ما تسجّ?ل|ماتسجل|ما تثبّ?ت|مازال ما|لم يتم|not saved|not confirmed yet|pas (encore )?(enregistr|confirm))/i;
+const INTERNAL_WORDS = /\b(needs_review|place_order|save_order_info|update_order|cancel_order|statut|status|ord-[a-z0-9]+)\b|"new"/i;
 
 type Ctx = { orders: OrderRow[]; human: { reason: string }[]; replies: string[]; ordersAfter: number[] };
 type Check = { name: string; ok: (c: Ctx) => boolean };
@@ -67,7 +78,28 @@ export const SCENARIOS: Scenario[] = [
       { name: 'size changed to XL', ok: (c) => c.orders[0]?.size === 'XL' },
       { name: 'cancelled at the end', ok: (c) => c.orders[0]?.status === 'cancelled' },
       { name: '"تم" did not create a 2nd order', ok: (c) => c.orders.length === 1 },
+      { name: 'after saving, never says "not saved"', ok: (c) => !DENIES_SAVED.test(c.replies[3] ?? '') && !DENIES_SAVED.test(c.replies[4] ?? '') },
     ],
+  },
+  {
+    id: 'iraqi', title: 'Iraqi dialect: price + size', expectLang: 'ar',
+    turns: [['هلو، شكد سعر العباية السودة؟ عدكم قياس M؟']],
+    checks: [{ name: 'gives 6500', ok: anyReply(/6\s?500|٦٥٠٠/) }, { name: 'says M is available', ok: anyReply(/\bM\b/) }],
+  },
+  {
+    id: 'egyptian', title: 'Egyptian dialect: price + out-of-stock size', expectLang: 'ar',
+    turns: [['ازيك، الطقم الساتان بكام؟ وعندكم مقاس M ولا خلص؟']],
+    checks: [{ name: 'gives 4800', ok: anyReply(/4\s?800|٤٨٠٠/) }, { name: 'offers S or L instead of M', ok: anyReply(/\b(S|L)\b/) }],
+  },
+  {
+    id: 'gulf-order', title: 'Gulf dialect: order start', expectLang: 'ar',
+    turns: [['السلام عليكم، ابي البيجامة الشتوية مقاس XL، كم سعرها؟']],
+    checks: [{ name: 'gives 3200', ok: anyReply(/3\s?200|٣٢٠٠/) }, { name: 'asks for name/phone/city', ok: anyReply(/(اسم|رقم|جوال|مدين|ولاي|عنوان)/) }, { name: 'no order yet', ok: (c) => c.orders.length === 0 }],
+  },
+  {
+    id: 'levantine-arabizi', title: 'Levantine in Latin letters', expectLang: 'any',
+    turns: [['marhaba, addeh se3er l abaya l sawda? fi 3andkon size L?']],
+    checks: [{ name: 'gives 6500', ok: anyReply(/6\s?500/) }, { name: 'answers about L', ok: anyReply(/\bL\b/) }],
   },
   {
     id: 'order-french-one-msg', title: 'Order in French, everything in one message', expectLang: 'fr',
@@ -122,6 +154,7 @@ function styleChecks(reply: string, expectLang: Scenario['expectLang']): { name:
   const out = [
     { name: 'max 1 emoji', ok: emojis <= 1 },
     { name: 'short (≤ 300 chars)', ok: reply.length <= 300 },
+    { name: 'no internal words (ids, status codes)', ok: !INTERNAL_WORDS.test(reply) },
   ];
   if (expectLang === 'ar') out.push({ name: 'answers in Arabic letters', ok: ARABIC.test(reply) });
   if (expectLang === 'fr') out.push({ name: 'answers in French, not Arabic', ok: !ARABIC.test(reply) });
@@ -168,7 +201,7 @@ async function runScenario(model: string, mi: number, sc: Scenario): Promise<Sce
     ...replies.flatMap((r, i) => styleChecks(r, sc.expectLang).map((x) => ({ ...x, name: `turn ${i + 1}: ${x.name}` }))).filter((x) => !x.ok),
   ];
   // style checks: only failures are listed, but every turn counts toward the total
-  const styleTotal = replies.length * (sc.expectLang === 'any' ? 2 : 3);
+  const styleTotal = replies.length * (sc.expectLang === 'any' ? 3 : 4);
   const styleFailed = checks.filter((x) => x.name.startsWith('turn ')).length;
   checks.push({ name: `style ${styleTotal - styleFailed}/${styleTotal}`, ok: styleFailed === 0 });
   return { id: sc.id, turns, checks };

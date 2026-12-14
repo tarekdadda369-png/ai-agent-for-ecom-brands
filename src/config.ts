@@ -30,9 +30,9 @@ export const FRONTEND_URL = env.FRONTEND_URL ?? '';
 const LLM_KEY_SOURCE = env.LLM_API_KEY ? 'llm' : env.OPENROUTER_API_KEY ? 'openrouter' : env.OPENAI_API_KEY ? 'openai' : 'none';
 export const LLM_BASE_URL = (env.LLM_BASE_URL ?? (LLM_KEY_SOURCE === 'openai' ? 'https://api.openai.com/v1' : 'https://openrouter.ai/api/v1')).replace(/\/$/, '');
 export const LLM_API_KEY = env.LLM_API_KEY ?? env.OPENROUTER_API_KEY ?? env.OPENAI_API_KEY ?? '';
-export const LLM_MODEL = env.LLM_MODEL ?? env.OPENAI_MODEL ?? (LLM_KEY_SOURCE === 'openai' ? 'gpt-4o-mini' : 'anthropic/claude-haiku-5.5');
+export const LLM_MODEL = env.LLM_MODEL ?? env.OPENAI_MODEL ?? (LLM_KEY_SOURCE === 'openai' ? 'gpt-4o-mini' : 'openai/gpt-6-luna');
 /** Second model, another company, used when the main one fails twice (outage, 429). Empty = no fallback. */
-export const LLM_FALLBACK_MODEL = env.LLM_FALLBACK_MODEL ?? (LLM_KEY_SOURCE === 'openai' ? '' : 'openai/gpt-6-luna');
+export const LLM_FALLBACK_MODEL = env.LLM_FALLBACK_MODEL ?? (LLM_KEY_SOURCE === 'openai' ? '' : 'anthropic/claude-haiku-5.5');
 /** How hard the model "thinks" before answering (none | low | medium). Empty = do not send. */
 export const LLM_REASONING = env.LLM_REASONING ?? (LLM_KEY_SOURCE === 'openai' ? '' : 'low');
 /** 'llm' = the AI handles the chat with tools, rules only for hi/thanks.

@@ -105,7 +105,7 @@ const server = spawn('npx', ['tsx', 'src/index.ts'], {
     DB_PATH: DB_FILE, STORE_DATA_FILE: STORE_FILE, SEED_DEMO: 'false', STORE_PACK: 'demo-dz',
     AGENT_MODE: 'llm', LLM_API_KEY: 'test-key', OPENAI_API_KEY: '', OPENROUTER_API_KEY: '',
     LLM_BASE_URL: `http://localhost:${STUB_PORT}`, LLM_MODEL: 'main-model', LLM_FALLBACK_MODEL: 'backup-model', LLM_REASONING: '',
-    REPLY_DEBOUNCE_MS: '500', FLOOD_MAX_PER_MIN: '10', LLM_PER_SENDER_HOURLY: '8',
+    REPLY_DEBOUNCE_MS: '500', FLOOD_MAX_PER_MIN: '12', LLM_PER_SENDER_HOURLY: '9',
   },
   stdio: ['ignore', 'pipe', 'pipe'],
 });
@@ -180,6 +180,8 @@ try {
   const sys2 = calls[c0].system;
   check('6b. memory: next turn the prompt lists what is known and that nothing is missing', /Order in progress\. Already known: .*phone \+213564784502/.test(sys2) && /Still missing: nothing/.test(sys2), sys2.split('THIS CUSTOMER')[1]);
   check('7. "oui" → place_order → order saved in the DB', orders(S).length === 1 && orders(S)[0].status === 'new' && orders(S)[0].size === 'M' && /Commande enregistrée/.test(r), r);
+  r = await dm(S, 'oui');
+  check('7b. a 2nd "oui" after saving → "already saved", no 2nd order', orders(S).length === 1, r);
 
   // --- Burst read together ------------------------------------------------------
   c0 = calls.length;
@@ -190,7 +192,7 @@ try {
   await sleep(3600);
   const burstReplies = replies(mark, S);
   check('8. "تم" + "؟؟" → ONE AI call with both, ONE reply', calls.length === c0 + 1 && burstReplies.length === 1 && /طلبك مسجّل/.test(burstReplies[0]), JSON.stringify(burstReplies));
-  check('8b. the model sees the saved order in memory', /Saved order ord-.*status "new"/.test(calls[calls.length - 1].system));
+  check('8b. the model sees the saved order in memory', /Saved order \(.*SAVED\. The store will call/.test(calls[calls.length - 1].system));
 
   // --- Cancel ----------------------------------------------------------------------
   r = await dm(S, 'je veux annuler');
@@ -226,12 +228,12 @@ try {
   check('16. shared post → the AI answers with context (not a human hand-off)', calls.length === c0 + 1 && /shared an Instagram post/.test(lastUserText(calls[calls.length - 1].messages)) && human('ag-share').length === 0);
 
   // --- Rate limits & anti-spam -----------------------------------------------------
-  for (let i = 0; i < 12; i++) await post('ag-flood', { text: `spam ${i}` });
+  for (let i = 0; i < 14; i++) await post('ag-flood', { text: `spam ${i}` });
   await sleep(3500);
-  check('17. flood (12 msgs in a minute, limit 10) → muted + one human flag', human('ag-flood').filter((h) => /Flood/.test(h.reason)).length === 1 && /ag-flood is muted/.test(logs));
+  check('17. flood (14 msgs in a minute, limit 12) → muted + one human flag', human('ag-flood').filter((h) => /Flood/.test(h.reason)).length === 1 && /ag-flood is muted/.test(logs));
   let capReply = '';
-  for (let i = 0; i < 9; i++) capReply = await dm('ag-cap', `question ${i}`, 900);
-  check('18. per-sender AI limit (8/hour) → 9th message goes to a person', human('ag-cap').some((h) => /hourly AI limit/.test(h.reason)) && /personne|person|شخص/.test(capReply), capReply);
+  for (let i = 0; i < 10; i++) capReply = await dm('ag-cap', `question ${i}`, 900);
+  check('18. per-sender AI limit (9/hour) → 10th message goes to a person', human('ag-cap').some((h) => /hourly AI limit/.test(h.reason)) && /personne|person|شخص/.test(capReply), capReply);
 } catch (err) {
   console.error(err);
   failed = true;
