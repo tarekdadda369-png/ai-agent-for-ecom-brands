@@ -68,8 +68,9 @@ export function registerOAuthRoutes(app: Express): void {
     }
     const clientSecret = IG_APP_SECRET || APP_SECRET;
     try {
-      // 1. Short-lived token.
-      const shortRes = await fetch(`${META_GRAPH_BASE}/oauth/access_token`, {
+      // 1. Short-lived token. The code exchange lives at api.instagram.com
+      //    (graph.instagram.com answers "Invalid OAuth 2.0 Access Token").
+      const shortRes = await fetch('https://api.instagram.com/oauth/access_token', {
         method: 'POST',
         headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
         body: new URLSearchParams({
@@ -91,11 +92,14 @@ export function registerOAuthRoutes(app: Express): void {
       const longData = (await longRes.json()) as { access_token: string; expires_in?: number };
       // 3. Who is this account?
       const meRes = await fetch(
-        `${META_GRAPH_BASE}/me?${new URLSearchParams({ fields: 'id,username,name', access_token: longData.access_token })}`,
+        `${META_GRAPH_BASE}/me?${new URLSearchParams({ fields: 'id,user_id,username,name', access_token: longData.access_token })}`,
         { signal: AbortSignal.timeout(10000) },
       );
       if (!meRes.ok) throw new Error(`fetching /me failed: ${meRes.status}`);
-      const me = (await meRes.json()) as { id: string; username?: string; name?: string };
+      const meRaw = (await meRes.json()) as { id: string; user_id?: string | number; username?: string; name?: string };
+      // user_id = the professional account id webhooks use (17841…); id is app-scoped.
+      const me = { ...meRaw, id: String(meRaw.user_id ?? meRaw.id) };
+      console.log(`[oauth] Connecting @${me.username ?? '?'} (${me.id})`);
       // The shop's name in replies = this account's name.
       const shopName = me.name?.trim() || (me.username ? `@${me.username}` : '');
       if (shopName) setSetting('account_display_name', shopName);
