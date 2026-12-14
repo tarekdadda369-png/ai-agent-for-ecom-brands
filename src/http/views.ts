@@ -76,7 +76,7 @@ export function connectionView() {
     id: CONNECTION_ID,
     platform: 'instagram' as const,
     externalAccountId: store.ig_id ?? IG_ID ?? '',
-    externalAccountName: connectedHandle ?? store.name,
+    externalAccountName: connectedHandle ?? (getSetting('account_display_name', '') || store.name),
     status: !hasToken ? ('pending' as const) : expired ? ('error' as const) : ('active' as const),
     ready,
     readinessNote,

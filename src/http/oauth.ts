@@ -80,10 +80,14 @@ export function registerOAuthRoutes(app: Express): void {
         signal: AbortSignal.timeout(10000),
       });
       if (!shortRes.ok) throw new Error(`short-lived token exchange failed: ${shortRes.status} ${await shortRes.text()}`);
-      const shortData = (await shortRes.json()) as { access_token: string; user_id?: string };
+      // Instagram Login answers {data:[{access_token,user_id,permissions}]};
+      // older apps answer {access_token,user_id}. Accept both.
+      const shortRaw = (await shortRes.json()) as any;
+      const shortData = (Array.isArray(shortRaw?.data) ? shortRaw.data[0] : shortRaw) as { access_token?: string; user_id?: string | number };
+      if (!shortData?.access_token) throw new Error(`short-lived token missing in the answer (keys: ${Object.keys(shortRaw ?? {}).join(',')})`);
       // 2. Long-lived token.
       const longRes = await fetch(
-        `${META_GRAPH_BASE}/access_token?${new URLSearchParams({
+        `https://graph.instagram.com/access_token?${new URLSearchParams({
           grant_type: 'ig_exchange_token', client_secret: clientSecret, access_token: shortData.access_token,
         })}`,
         { signal: AbortSignal.timeout(10000) },
