@@ -5,7 +5,7 @@
  */
 import type { Express, Request, Response } from 'express';
 import { APP_SECRET, FRONTEND_URL, IG_APP_ID, IG_APP_SECRET, META_API_VERSION, META_GRAPH_BASE } from '../config.js';
-import { clearDemoSeed, consumeOAuthState, createOAuthState, getDb, getStore, saveConnection } from '../db.js';
+import { clearDemoSeed, consumeOAuthState, createOAuthState, getDb, getStore, saveConnection, setSetting } from '../db.js';
 import { encryptToken } from '../crypto.js';
 import { requireAuth, type AuthedRequest } from './auth.js';
 
@@ -91,11 +91,14 @@ export function registerOAuthRoutes(app: Express): void {
       const longData = (await longRes.json()) as { access_token: string; expires_in?: number };
       // 3. Who is this account?
       const meRes = await fetch(
-        `${META_GRAPH_BASE}/me?${new URLSearchParams({ fields: 'id,username', access_token: longData.access_token })}`,
+        `${META_GRAPH_BASE}/me?${new URLSearchParams({ fields: 'id,username,name', access_token: longData.access_token })}`,
         { signal: AbortSignal.timeout(10000) },
       );
       if (!meRes.ok) throw new Error(`fetching /me failed: ${meRes.status}`);
-      const me = (await meRes.json()) as { id: string; username?: string };
+      const me = (await meRes.json()) as { id: string; username?: string; name?: string };
+      // The shop's name in replies = this account's name.
+      const shopName = me.name?.trim() || (me.username ? `@${me.username}` : '');
+      if (shopName) setSetting('account_display_name', shopName);
       // 4. Encrypt + save. Without TOKEN_ENC_KEY we still store it (the
       //    store asked to connect) but LOUDLY warn and mark not ready.
       const enc = encryptToken(longData.access_token);

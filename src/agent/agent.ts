@@ -166,7 +166,7 @@ function missingFields(draft: OrderDraft): string[] {
 
 /** Keep the draft's stage in step with what is missing, so the backup rules
  *  can continue the same order if the AI goes down mid-conversation. */
-function syncStage(draft: OrderDraft): void {
+export function syncStage(draft: OrderDraft): void {
   if (!draft.productId) {
     draft.stage = 'idle';
     return;
@@ -207,6 +207,13 @@ async function customerMemory(sender: string): Promise<string> {
   if (lastWithDetails) {
     const known = [lastWithDetails.name && `name ${lastWithDetails.name}`, lastWithDetails.phone && `phone ${lastWithDetails.phone}`, lastWithDetails.city && `city ${lastWithDetails.city}`].filter(Boolean).join(', ');
     lines.push(`- Already known from a past order: ${known}. For a new order, ask them to confirm these instead of asking again.`);
+  }
+  const fromPost = await ctx().kvGet(`frompost:${sender}`).catch(() => null);
+  if (fromPost) {
+    try {
+      const fp = JSON.parse(fromPost) as { product?: string; comment?: string };
+      lines.push(`- Came from a comment on the post about ${fp.product ?? 'a product'} (comment: "${(fp.comment ?? '').slice(0, 80)}"). The product details and price were already sent in the first DM above: do NOT ask which product they mean; continue the order (ask only for what is missing).`);
+    } catch { /* ignore */ }
   }
   const knownName = (draft?.name || lastWithDetails?.name || '').trim();
   if (knownName) lines.push(`- Customer's name: ${knownName}. Use the grammatical gender this name implies in every reply.`);

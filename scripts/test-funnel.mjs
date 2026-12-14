@@ -105,6 +105,12 @@ try {
   check('2c. public reply logged', logs.includes('Would post public reply to comment c-test-1'));
   check('2d. private reply logged (620 SAR)', logs.includes('Would send private reply to comment c-test-1') && logs.includes('620'));
 
+  // 2e. The comment's private reply opens the commenter's DM thread, so the
+  // agent continues from the post's product instead of asking again.
+  const thread = await (await fetch(`${BASE}/api/conversations/user-testbuyer`, { headers: { Cookie: cookie } })).json().catch(() => ({}));
+  check('2e. private reply saved in the DM thread', JSON.stringify(thread).includes('620'));
+  check('2f. public reply has no price', !/620/.test(logs.split('Would post public reply to comment c-test-1')[1]?.split('\n')[0] ?? '620'));
+
   // 3. Same comment again -> ignored, private reply still sent only once.
   r = await postWebhook(comment('c-test-1', 'testbuyer', 'بكام العباية الكلاسيك؟'));
   check('3a. duplicate comment -> 200', r.status === 200);

@@ -297,10 +297,10 @@ export const msg = {
     fr: 'On vous a envoyé les détails en privé ❤️',
     en: 'Sent you the details in DM ❤️',
   }),
-  commentPrivateFooter: (l: Lang) => pick(l, {
-    ar: 'للطلب ردّ هنا واكتب: "أريد الطلب" 🛍️',
-    fr: 'Pour commander, répondez ici : « je veux commander » 🛍️',
-    en: 'To order, reply here: "I want to order" 🛍️',
+  commentPrivateFooter: (l: Lang, withSize = false) => pick(l, {
+    ar: `للطلب ابعثلنا هنا: ${withSize ? 'المقاس، ' : ''}الاسم الكامل، رقم الهاتف والمدينة 📦`,
+    fr: `Pour commander, envoyez-nous ici : ${withSize ? 'la taille, ' : ''}nom complet, téléphone et ville 📦`,
+    en: `To order, send us here: ${withSize ? 'size, ' : ''}full name, phone number and city 📦`,
   }),
   commentComplaint: (l: Lang) => pick(l, {
     ar: 'نعتذر عن ذلك 🙏 سيتواصل معك فريقنا في الخاص قريباً.',

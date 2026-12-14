@@ -26,6 +26,7 @@ import { getStats } from './services/dashboard.js';
 import { recoverPendingBursts, sweepAbandonedDrafts } from './pipeline/dm.js';
 import { recoverPendingWebhookEvents, registerWebhookRoutes } from './pipeline/webhook-inbox.js';
 import { startModelComparison } from './eval/model-compare.js';
+import { refreshAccountName } from './core/posts.js';
 import { registerApiRoutes } from './http/api.js';
 import { registerOAuthRoutes } from './http/oauth.js';
 import { refreshTokensIfNeeded } from './token-refresh.js';
@@ -79,6 +80,7 @@ app.listen(PORT, () => {
   // Recovery first: nothing a crash left behind is lost.
   void recoverPendingWebhookEvents().catch((err) => console.error('[inbox] Recovery failed:', err));
   void recoverPendingBursts().catch((err) => console.error('[debounce] Burst recovery failed:', err));
+  void refreshAccountName(); // shop name = the connected Instagram account's name
   // RUN_EVAL_ON_START=true: run the model comparison once after boot (results in
   // the logs as [eval] lines and on /api/eval). Costs a few cents per run, and
   // a free-plan service reruns it on every wake, so remove the setting after.

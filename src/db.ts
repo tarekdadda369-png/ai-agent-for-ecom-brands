@@ -777,7 +777,8 @@ export function funnelCounts(sinceIso?: string): FunnelCounts {
   const n = (sql: string) => Number((d.prepare(sql).get(since) as any).n);
   return {
     comments: n('SELECT COUNT(*) AS n FROM comments WHERE buying_intent = 1 AND created_at >= ?'),
-    dms: n('SELECT COUNT(*) AS n FROM conversations WHERE created_at >= ?'),
+    // A DM counts once the customer wrote in it (a comment's private reply alone opens a conversation, not a DM).
+    dms: n("SELECT COUNT(*) AS n FROM conversations c WHERE c.created_at >= ? AND NOT (EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id) AND NOT EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id AND m.direction = 'inbound'))"),
     orders: n("SELECT COUNT(*) AS n FROM orders WHERE status NOT IN ('cancelled') AND created_at >= ?"),
     revenue: d.prepare(
       "SELECT currency, SUM(price) AS total FROM orders WHERE status NOT IN ('cancelled', 'refused') AND created_at >= ? GROUP BY currency ORDER BY total DESC",

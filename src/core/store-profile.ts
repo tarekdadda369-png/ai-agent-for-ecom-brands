@@ -4,7 +4,7 @@
  * work for ANY store in ANY Arab country: nothing about delivery, payment,
  * country or currency is hard-coded in the reply logic.
  */
-import { getStore, getStoreInfo, listProducts } from '../db.js';
+import { getSetting, getStore, getStoreInfo, listProducts } from '../db.js';
 import { COUNTRIES, countryForCurrency, isCountryCode, type Country, type CountryCode } from './countries.js';
 
 export type StoreProfile = {
@@ -48,7 +48,8 @@ export function getStoreProfile(): StoreProfile {
   const country = COUNTRIES[code];
   const payment = splitPaymentMethods(str(info.payment));
   return {
-    name: str(info.name) || getStore()?.name || 'Store',
+    // The connected Instagram account's name wins over the store pack's name.
+    name: getSetting('account_display_name', '') || str(info.name) || getStore()?.name || 'Store',
     country,
     currency: str(info.currency).toUpperCase() || firstCurrency || country.currency,
     delivery: str(info.delivery),

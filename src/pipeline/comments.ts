@@ -4,8 +4,11 @@
  * product details. Complaints go to a human, never a sales reply. Each
  * comment id is answered once (DB dedup), the store's own comments are ignored.
  */
-import { getComment, getStore, upsertComment } from '../db.js';
-import { findProduct, formatProduct, listProductsText } from '../core/catalog.js';
+import { addMessage, ensureConversation, getComment, getStore, upsertComment } from '../db.js';
+import { formatProduct, listProductsText, type Product } from '../core/catalog.js';
+import { getPostProduct } from '../core/posts.js';
+import { ctx } from '../core/context.js';
+import { syncStage } from '../agent/agent.js';
 import { detectLang, type Lang } from '../agent/lang.js';
 import { msg } from '../agent/messages.js';
 import { isOwnAccount } from '../core/account.js';
@@ -14,7 +17,8 @@ import { bumpLlmStats } from '../agent/llm.js';
 import { sendPrivateCommentReply, sendPublicCommentReply } from '../channels/instagram.js';
 
 const COMMENT_INTENT_WORDS: Record<string, string[]> = {
-  price: ['price', 'بكام', 'كم السعر', 'السعر', 'how much', 'how much is it', 'cost', 'ثمن', 'شحال', 'prix', 'le prix', 'بكم', 'combien', 'ça coûte', 'ca coute'],
+  price: ['price', 'بكام', 'كم السعر', 'السعر', 'سعر', 'how much', 'how much is it', 'cost', 'ثمن', 'الثمن', 'شحال', 'بشحال', 'بقداش', 'قداش', 'شكد', 'كم', 'prix', 'le prix', 'بكم', 'combien', 'ça coûte', 'ca coute', 'chhal', 'ch7al', 'bchhal', 'b9adach', '9adach', 'bkam', 'kam', 'prx'],
+  order: ['نطلب', 'نحب نطلب', 'بغيت', 'نحب', 'حاب', 'حابة', 'ابي', 'أبي', 'اريد', 'أريد', 'اطلب', 'commande', 'commander', 'je veux', 'order', 'bghit', 'nheb', 'n7ab', 'nab', 'dm', 'خاص', 'privé', 'prive', 'inbox', 'كيفاش', 'كيف نطلب'],
   size: ['size', 'sizes', 'مقاس', 'مقاسات', 'taille', 'les tailles', 'size?'],
   delivery: ['delivery', 'shipping', 'توصيل', 'شحن', 'livraison', 'livrer', 'how long', 'توصيل'],
   availability: ['stock', 'available', 'متوفر', 'متوفرة', 'موجود', 'dispo', 'still available', 'dispo?', 'كاين', 'مزال كاين'],
@@ -38,11 +42,35 @@ function publicCommentReply(text: string): string {
   return msg.commentPublic(commentLang(text));
 }
 
-function privateCommentReply(text: string): string {
+/** First DM: the post's product (price, details, delivery) + what we need to order. */
+function privateCommentReply(text: string, product: Product | null): string {
   const lang = commentLang(text);
-  const product = findProduct(text);
   const detail = product ? formatProduct(product, lang) : msg.catalog(lang, listProductsText(lang));
-  return `${detail}\n\n${msg.commentPrivateFooter(lang)}`;
+  return `${detail}\n\n${msg.commentPrivateFooter(lang, !!product && product.sizes.length > 0)}`;
+}
+
+/** The DM conversation starts where the comment left off: the AI sees the
+ *  first DM in the history, knows the product (order draft + memory line),
+ *  and never asks "which product?" again. Best effort: never blocks. */
+async function linkCommentToDm(fromId: string, username: string, text: string, product: Product | null, privateText: string): Promise<void> {
+  if (!fromId) return;
+  try {
+    ensureConversation(fromId, username || fromId);
+    addMessage({ conversationId: fromId, senderId: 'store', direction: 'outbound', authorType: 'ai', text: privateText });
+    if (!product) return;
+    const week = 7 * 24 * 3600_000;
+    await ctx().kvSet(`frompost:${fromId}`, JSON.stringify({ product: product.name_en, productId: product.id, comment: text }), week);
+    await ctx().kvSet(`lastproduct:${fromId}`, product.id, week);
+    const draft = (await ctx().getOrderDraft(fromId)) ?? { stage: 'idle' as const, updatedAt: new Date().toISOString() };
+    if (draft.stage === 'idle') {
+      draft.productId = product.id;
+      syncStage(draft);
+      draft.updatedAt = new Date().toISOString();
+      await ctx().saveOrderDraft(fromId, draft);
+    }
+  } catch (err) {
+    console.warn('[comment] Could not link the comment to the DM conversation:', (err as Error).message);
+  }
 }
 
 type CommentFilter = { ok: true; id: string; postId: string; username: string; text: string } | { ok: false; reason: string };
@@ -90,8 +118,12 @@ export async function handleComment(value: any): Promise<void> {
   // it goes to 'failed' and a human instead (fail-safe, never lost).
   // In LOG_ONLY the sends always report success, so dry-run behaviour
   // is unchanged.
+  // Which product is this post about? (pinned → caption → only product → comment text)
+  const { product } = await getPostProduct(postId, text);
+  const privateText = privateCommentReply(text, product);
+  // Public: never the price, only "we answered you in DM". Private: the details.
   const publicOk = await sendPublicCommentReply(id, publicCommentReply(text));
-  const privateOk = await sendPrivateCommentReply(id, privateCommentReply(text));
+  const privateOk = await sendPrivateCommentReply(id, privateText);
   if (!publicOk || !privateOk) {
     upsertComment({ id, postId, username, text, intent, status: 'failed', buyingIntent: true, replies: [] });
     flagHuman(value?.from?.id ?? '', text, 'other', 'comment reply failed to send (Meta may be down) — needs a human', username);
@@ -102,8 +134,9 @@ export async function handleComment(value: any): Promise<void> {
     id, postId, username, text, intent, status: 'ai_replied', buyingIntent: true,
     replies: [
       { author: store.name, text: publicCommentReply(text), at: new Date().toISOString(), ai: true },
-      { author: store.name, text: privateCommentReply(text), at: new Date().toISOString(), ai: true },
+      { author: store.name, text: privateText, at: new Date().toISOString(), ai: true },
     ],
   });
+  await linkCommentToDm(value?.from?.id ?? '', username, text, product, privateText);
   console.log(`[comment] ${username} (${intent}): public + ONE private reply logged.`);
 }
